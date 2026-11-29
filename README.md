@@ -1,3 +1,5 @@
+[![License:MIT](https://img.shields.io/badge/License-MIT-blue?style=plastic)](LICENSE) [![CI build](https://img.shields.io/github/actions/workflow/status/oskarirauta/wanguard/build.yml?style=plastic&label=build)](https://github.com/oskarirauta/wanguard/actions/workflows/build.yml)
+
 # Wanguard
 
 Wanguard is an OpenWrt C++ WAN monitor with a ubus API and LuCI application.
