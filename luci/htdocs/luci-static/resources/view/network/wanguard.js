@@ -2,6 +2,7 @@
 "require view";
 "require rpc";
 "require form";
+"require ui";
 "require uci";
 "require poll";
 
@@ -84,8 +85,11 @@ return view.extend({
 		function updatePauseControls(status){pauseButton.style.display=status.paused?'none':'';resumeButton.style.display=status.paused?'':'none';pauseDuration.disabled=!!status.paused;pauseReason.disabled=!!status.paused;}
 		updatePauseControls(data[1]);
 		var history=E('div',{'class':'cbi-section'},[E('h3',{},_('Recent events')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},JSON.stringify(data[2].events||[],null,2))]);
-		var box=E('div',{},[current,pauseControls,history]);
-		poll.add(function(){return Promise.all([callStatus(),callHistory()]).then(function(v){box.replaceChild(statusPanel(v[0]),current);current=box.firstChild;updatePauseControls(v[0]);history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);});});
-		return Promise.all([m.render(),box]).then(function(v){return E('div',{},[v[0],v[1]]);});
+		var statusTab=E('div',{'data-tab':'status','data-tab-title':_('Status'),'data-tab-active':'true'},current);
+		var pauseTab=E('div',{'data-tab':'pause','data-tab-title':_('Pause')},pauseControls);
+		var historyTab=E('div',{'data-tab':'history','data-tab-title':_('Events')},history);
+		var settingsTab=E('div',{'data-tab':'settings','data-tab-title':_('Settings')});
+		poll.add(function(){return Promise.all([callStatus(),callHistory()]).then(function(v){statusTab.replaceChild(statusPanel(v[0]),current);current=statusTab.firstChild;updatePauseControls(v[0]);history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);});});
+		return m.render().then(function(settings){settingsTab.appendChild(settings);return E('div',{},[statusTab,pauseTab,historyTab,settingsTab]);});
 	}
 });
