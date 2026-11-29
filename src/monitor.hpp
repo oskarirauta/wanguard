@@ -8,6 +8,7 @@
 #include "probes.hpp"
 #include "diagnosis.hpp"
 #include "recovery.hpp"
+#include "lifecycle.hpp"
 
 class Monitor {
 public:
@@ -44,10 +45,12 @@ private:
     std::string diagnosis_confidence = "inconclusive";
     bool diagnosis_conclusive = false;
     bool outage = false;
+    bool outage_connectivity_loss = false;
     bool connectivity_lost = false, dns_problem = false;
     int failures = 0, successes = 0, recoveries = 0, outages = 0;
     RecoveryMachine recovery_machine;
     std::string active_recovery_action;
+    ConnectionLifecycle connectivity_lifecycle;
     std::chrono::steady_clock::time_point recovery_phase_started;
     std::string previous_diagnosis = "starting";
     uint64_t previous_rx_bytes = 0, previous_tx_bytes = 0;

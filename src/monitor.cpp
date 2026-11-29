@@ -187,12 +187,18 @@ void Monitor::apply(const ProbeSnapshot& result) {
         previous_diagnosis=diagnosis;
     }
 	if(!result.diagnosis.conclusive) { next_check=metric_now+std::chrono::seconds(cfg.interval); return; }
+	const std::string lifecycle_event=connectivity_lifecycle.observe(true,connectivity_lost,cfg.fail_count,cfg.recover_count);
+	if(!lifecycle_event.empty()) {
+		event(lifecycle_event,diagnosis+": "+diagnosis_reason);
+		if(lifecycle_event=="initial_connectivity_failure" || lifecycle_event=="connectivity_lost") outage_connectivity_loss=true;
+	}
 	bool bad=connectivity_lost || dns_problem;
 	if(bad) {
 		++failures; successes=0;
 		if(!outage && failures>=cfg.fail_count) {
 			outage=true; ++outages; outage_started=std::chrono::steady_clock::now();
-			event("outage_started",diagnosis+": "+diagnosis_reason); sound(true);
+			if(!connectivity_lost) event("outage_started",diagnosis+": "+diagnosis_reason);
+			sound(true);
 			if(connectivity_lost) syslog::critical["wanguard"] << "WAN connectivity outage: " << diagnosis << ": " << diagnosis_reason << std::endl;
 			else syslog::warning["wanguard"] << "WAN DNS degradation: " << diagnosis << ": " << diagnosis_reason << std::endl;
 		}
@@ -202,7 +208,9 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		if(successes>=cfg.recover_count && recovery_machine.observe(true,true)==RecoveryResult::verified)
 			event("recovery_verified",active_recovery_action);
 		if(outage && successes>=cfg.recover_count) {
-			outage=false; ++recoveries; sound(false); event("outage_recovered",diagnosis);
+			outage=false; ++recoveries; sound(false);
+			if(!outage_connectivity_loss) event("outage_recovered",diagnosis);
+			outage_connectivity_loss=false;
 		}
 	}
 	if(bad && recovery_machine.phase()==RecoveryPhase::verifying &&
@@ -297,6 +305,11 @@ JSON Monitor::status() const {
     j["outage_seconds"]=outage?(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-outage_started).count():0;
     j["interface"]=cfg.wan; j["recovery_action"]=cfg.recovery;
     j["connectivity_lost"]=connectivity_lost; j["dns_problem"]=dns_problem;
+    j["connectivity_state"]=connectivity_lifecycle.state(); j["ever_connected"]=connectivity_lifecycle.established();
+    j["initial_connectivity_failures"]=connectivity_lifecycle.initial_failures_count();
+    j["connectivity_losses"]=connectivity_lifecycle.losses_count();
+    j["connectivity_establishments"]=connectivity_lifecycle.establishments_count();
+    j["connectivity_restorations"]=connectivity_lifecycle.restorations_count();
     j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());
     j["check_in_progress"]=status_pending || worker_active;
     j["rx_bps"]=checks["rx_bps"]; j["tx_bps"]=checks["tx_bps"];

@@ -21,6 +21,8 @@ function statusPanel(status) {
 		E('p', {}, [E('strong', {}, _('Confidence: ')), confidenceText]),
 		E('p', {}, status.reason || _('Waiting for the first check')),
 		E('p', {}, [E('strong', {}, _('Confirmed outage: ')), status.outage ? _('Yes') : _('No')]),
+		E('p', {}, [E('strong', {}, _('Connectivity lifecycle: ')), status.connectivity_state || 'acquiring']),
+		E('p', {}, [E('strong', {}, _('Session transitions: ')), _('Initial failures'), ': ' + (status.initial_connectivity_failures || 0) + ', ', _('Established'), ': ' + (status.connectivity_establishments || 0) + ', ', _('Later losses'), ': ' + (status.connectivity_losses || 0) + ', ', _('Restorations'), ': ' + (status.connectivity_restorations || 0)]),
 		E('h4', {}, _('Observed evidence')),
 		evidence,
 		E('p', {}, [E('strong', {}, _('Recovery phase: ')), status.recovery_phase || 'idle'])

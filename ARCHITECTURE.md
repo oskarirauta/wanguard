@@ -13,6 +13,12 @@ action disabled.
   independent upstream reachability, and DNS checks. Each check has its own
   result. Repeated failures confirm an outage; repeated successes confirm
   recovery. A single failed target is not enough to restart anything.
+- Connectivity lifecycle is tracked separately from DNS degradation: the first
+  sustained failure before any successful connection is
+  `initial_connectivity_failure`; stable first reachability is
+  `connectivity_established`; later loss and restoration are
+  `connectivity_lost` and `connectivity_restored`. Inconclusive samples do not
+  advance either threshold.
 - Recovery is a bounded state machine: observe, confirm, wait/cooldown, perform
   at most the configured action, then verify. The default action is `none`.
   Network-interface restart and device reboot require explicit configuration.
@@ -87,7 +93,8 @@ outage or recovery.
 The `status` ubus response exposes `confidence`, `conclusive`, and the raw
 `checks` evidence used for the current diagnosis. LuCI presents the diagnosis
 and confidence separately from its evidence so an unavailable probe cannot be
-mistaken for a failed probe.
+mistaken for a failed probe. It also exposes the session connectivity lifecycle
+state and transition counters.
 
 Wanguard intentionally diagnoses the IPv4 WAN path only. Probe target lists
 are capped, IPv4 addresses and DNS names are validated in-process, and each
@@ -113,12 +120,9 @@ may trigger recovery.
 The first implementation stays focused on reliable IPv4 diagnosis. Candidate
 increments, in priority order, are:
 
-1. Distinguish startup acquisition (`initial_connectivity_failure` and
-   `connectivity_established`) from loss and restoration after a connection was
-   established.
-2. Summarize outage spacing and variability after enough events exist; report
+1. Summarize outage spacing and variability after enough events exist; report
    periodicity as an observation without guessing a root cause.
-3. Add optional bounded persistence for meaningful events, with a UCI path so
+2. Add optional bounded persistence for meaningful events, with a UCI path so
    users can choose RAM or persistent storage.
 
 Every setting is validated and clamped to safe limits. Unknown or invalid

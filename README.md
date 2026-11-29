@@ -7,7 +7,8 @@ It distinguishes WAN interface state, IPv4 assignment, upstream reachability,
 DNS resolution, and the kernel's IPv4 neighbor state for the configured gateway.
 Neighbor information is diagnostic evidence only and never triggers recovery
 on its own. It keeps a bounded in-memory event history and logs state changes
-instead of every probe.
+instead of every probe. The session tracks initial connectivity acquisition
+separately from later connection losses and restorations.
 
 Recovery defaults to **monitor only** (`action 'none'`). Users can explicitly
 choose a WAN restart or router reboot and configure outage thresholds, attempt
