@@ -54,9 +54,15 @@ action disabled.
 
 UCI package `wanguard` owns policy and resource bounds. The active session has
 aggregated uptime/outage/recovery counters and a ring of the most recent N
-meaningful events. Routine successful probes are not persisted. `logger_cpp`
-handles operational messages; syslog is reserved for severe transitions and
-failed recovery. Diagnostic snapshots are opt-in and only taken on confirmed
+meaningful events. An optional JSON Lines file can retain selected lifecycle,
+connectivity, pause, configuration-reload, and recovery events across daemon
+restarts. It is disabled when `history.limits.persistent_path` is empty. The
+file is bounded by both event count and bytes and is atomically replaced on
+each retained event; ordinary probe results are never written. The ubus
+history response combines retained file events with the current in-memory
+session history, removing exact duplicate records. `logger_cpp` handles
+operational messages; syslog is reserved for severe transitions and failed
+recovery. Diagnostic snapshots are opt-in and only taken on confirmed
 outage/recovery transitions.
 
 Status and the final session summary report monotonic coverage separately for
@@ -163,15 +169,15 @@ daemon writes a disabled sample and does not start probes.
 `recovery`: action (`none` default, `ifdown_ifup`, `reboot`), minimum outage,
 maximum attempts, cooldown, verification timeout, and whether DNS-only failures
 may trigger recovery.
-`history`: bounded in-memory event count. `alert`: optional pc-speaker enable.
+`history`: bounded in-memory event count and optional persistent JSONL path,
+maximum event count, and maximum file size. The parent directory must already
+exist and be writable by the daemon. `alert`: optional pc-speaker enable.
 
 ## Follow-up diagnostic work
 
-The first implementation stays focused on reliable IPv4 diagnosis. Candidate
-increments, in priority order, are:
-
-1. Add optional bounded persistence for meaningful events, with a UCI path so
-   users can choose RAM or persistent storage.
+The first implementation stays focused on reliable IPv4 diagnosis. Optional
+bounded persistence is implemented; broader user and maintainer documentation
+is maintained in `docs/OPERATIONS.md`.
 
 Every setting is validated and clamped to safe limits. Unknown or invalid
 recovery actions resolve to `none`; there is no implicit escalation to reboot.

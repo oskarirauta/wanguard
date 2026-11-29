@@ -6,7 +6,8 @@ Wanguard is an OpenWrt C++ WAN monitor with a ubus API and LuCI application.
 It distinguishes WAN interface state, IPv4 assignment, upstream reachability,
 DNS resolution, and the kernel's IPv4 neighbor state for the configured gateway.
 Neighbor information is diagnostic evidence only and never triggers recovery
-on its own. It keeps a bounded in-memory event history and logs state changes
+on its own. It keeps a bounded in-memory event history, with optional bounded
+persistent JSONL storage for significant events, and logs state changes
 instead of every probe. The session tracks initial connectivity acquisition
 separately from later connection losses and restorations.
 At normal `info` verbosity, the daemon logs only connectivity lifecycle changes
@@ -69,6 +70,9 @@ and `-V` / `--version` print information and exit. The service defaults to the
 normal `info` logging level.
 
 Run the standalone diagnosis tests with `make test`; `make` builds the daemon.
+
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for configuration, ubus usage,
+event retention, troubleshooting, and maintainer guidance.
 
 ## Configuration and API
 

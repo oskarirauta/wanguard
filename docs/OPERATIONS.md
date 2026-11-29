@@ -1,0 +1,221 @@
+# Wanguard operations and maintenance
+
+Wanguard is an OpenWrt WAN monitor. It gathers evidence from netifd, Linux
+network interfaces, rtnetlink, native ICMP, and native UDP DNS probes. The
+daemon owns the monitoring state; LuCI displays that state and edits UCI
+configuration through OpenWrt's normal configuration system.
+
+## Installation and first start
+
+Install the `wanguard` package and, if desired, `luci-app-wanguard`. The service
+is managed by procd:
+
+```sh
+/etc/init.d/wanguard enable
+/etc/init.d/wanguard start
+```
+
+The shipped UCI configuration has monitoring disabled and recovery action set
+to `none`. Review `/etc/config/wanguard` before enabling monitoring. If the
+file is missing, the daemon writes a disabled example configuration and remains
+idle. The daemon waits for the configured soft-start period (120 seconds by
+default) before asking netifd for WAN state or sending probes.
+
+## Configuration
+
+The main settings are in `/etc/config/wanguard` and can be edited in LuCI or
+with `uci`. Changes made through LuCI are applied by the normal procd service
+reload path. A daemon started manually does not receive procd reload events;
+use its ubus `reload` method or restart that process after editing UCI.
+
+| Section and option | Purpose | Safe default |
+| --- | --- | --- |
+| `monitor.main.enabled` | Enables measurements | `0` in shipped sample |
+| `monitor.main.interface` | Logical netifd interface | `wan` |
+| `monitor.main.startup_grace` | Delay before first measurement, seconds | `120` |
+| `monitor.main.interval` | Time between check rounds, seconds | `10` |
+| `monitor.main.failure_threshold` | Consecutive failures needed to confirm an outage | `3` |
+| `monitor.main.recovery_threshold` | Consecutive successes needed to confirm recovery | `2` |
+| `monitor.main.timeout` | Per-probe timeout, seconds | `2` |
+| `monitor.main.ping_targets` | IPv4 upstream ICMP targets | `1.1.1.1`, `8.8.8.8` |
+| `monitor.main.dns_name` | Name requested by DNS probes | `example.com` |
+| `monitor.main.local_dns_server` | Router-side resolver to check | `127.0.0.1` |
+| `monitor.main.dns_servers` | External IPv4 DNS servers | `1.1.1.1`, `8.8.8.8` |
+| `recovery.policy.action` | `none`, `ifdown_ifup`, or `reboot` | `none` |
+| `recovery.policy.minimum_outage` | Confirmed outage age before recovery | `120` seconds |
+| `recovery.policy.max_attempts` | Maximum recovery attempts per daemon session | `1` |
+| `recovery.policy.cooldown` | Minimum time between attempts | `1800` seconds |
+| `recovery.policy.verification_timeout` | Time allowed to verify recovery | `180` seconds |
+| `recovery.policy.on_dns_failure` | Allows recovery for DNS-only failures | `0` |
+| `history.limits.max_events` | In-memory history capacity | `100` |
+| `history.limits.persistent_path` | Optional persistent JSONL event file | empty (disabled) |
+| `history.limits.persistent_max_events` | Maximum records retained in that file | `500` |
+| `history.limits.persistent_max_bytes` | Maximum file size, bytes | `262144` |
+| `alert.local.pcspeaker` | Optional local PC-speaker alarm | `0` |
+
+The daemon validates and clamps numeric settings. Invalid recovery actions fall
+back to `none`. Probe targets are IPv4-only. No ping, DNS, curl, or timeout
+executable is needed.
+
+### Persistent event history
+
+Persistent history is opt-in. Leave `persistent_path` empty for memory-only
+history. To retain events across reboots, select a path on persistent storage;
+for example:
+
+```text
+config history 'limits'
+	option max_events '100'
+	option persistent_path '/overlay/wanguard/events.jsonl'
+	option persistent_max_events '500'
+	option persistent_max_bytes '262144'
+```
+
+The directory must already exist and be writable by the daemon. A path under
+`/tmp` uses RAM and is lost at reboot; a path under persistent storage survives
+reboot and causes flash writes. The daemon writes only selected lifecycle,
+connectivity, pause, configuration reload, and recovery events. It does not
+write routine successful probes. Each retained record is one compact JSON
+object per line. Updates rewrite the bounded ring through a temporary file and
+atomic rename; the file is limited by both record count and byte size. The
+daemon creates files with owner-only permissions. If the path is invalid or
+unwritable, in-memory monitoring continues and a warning is logged.
+
+The ubus `history` method returns the persistent records plus current-session
+events, deduplicated. It remains bounded by the persistent file limit and the
+in-memory session limit. Set the path back to an empty string and reload to
+disable persistence; the existing file is left in place for the administrator
+to archive or remove.
+
+## Status and control
+
+The daemon exposes these methods:
+
+```sh
+ubus call wanguard status
+ubus call wanguard history
+ubus call wanguard reload
+ubus call wanguard pause '{"duration":300,"reason":"WAN maintenance"}'
+ubus call wanguard resume '{"reason":"maintenance complete"}'
+```
+
+Pause duration `0` means no automatic resume. Pausing suspends measurements
+and is accounted as planned monitoring pause, not uptime or downtime. Resume
+starts a fresh measurement sequence. The reason and pause start/end are kept in
+history.
+
+`status` includes the current diagnosis, confidence, conclusive flag, evidence
+from the latest check, check age, connectivity lifecycle, coverage, and
+recovery state. During pause, the operational state is `paused`; the diagnosis
+and connectivity state describe the last known measurement. Check age and
+staleness fields show that those observations are not current.
+
+`history` is the event timeline. It records state transitions and selected
+configuration, pause, and recovery events rather than every probe. The memory
+history resets when the daemon restarts; opt-in persistent history bridges
+sessions.
+
+## How diagnoses work
+
+Wanguard keeps measurement availability separate from measurement success. A
+probe that cannot run is inconclusive evidence, not a failed network path.
+Carrier, interface state, IPv4 address, and default route are obtained from
+sysfs/netifd. Gateway neighbor state comes from rtnetlink. ICMP and DNS checks
+are independent observations.
+
+The monitor reports what it observed without guessing why. For example,
+`gateway_icmp_unresponsive` means that the gateway did not answer ICMP; it does
+not claim that the gateway is filtering ICMP. Upstream ICMP and external DNS
+working can establish WAN reachability even when gateway ICMP fails. DNS-only
+degradation is separate from a connectivity outage, and recovery for DNS-only
+failures is separately opt-in.
+
+See [ARCHITECTURE.md](../ARCHITECTURE.md) for the full evidence table,
+classification rules, asynchronous design, and state-machine behavior.
+
+## Logging and command line
+
+At normal info verbosity, the daemon logs connectivity lifecycle changes and
+pause start/end. Detailed state and configuration events are available through
+ubus history and `-v` / `--verbose`; `-d` / `--debug` enables debug logging.
+Warnings and errors remain visible. `--help` lists all options. Severe
+connectivity transitions and failed recovery also use syslog.
+
+```sh
+/usr/sbin/wanguardd --help
+logread -e wanguard
+```
+
+## Troubleshooting
+
+### LuCI reports that the ubus object is missing
+
+Check that the daemon is running and that the package init script started it:
+
+```sh
+/etc/init.d/wanguard status
+ubus -v list wanguard
+logread -e wanguard
+```
+
+If the daemon is stopped, start it with `/etc/init.d/wanguard start`. LuCI
+remains usable for configuration while the service is unavailable, but live
+status requires the `wanguard` ubus object.
+
+### Diagnosis reports no route or inconclusive probes
+
+Compare the configured logical interface with `ubus call network.interface.wan
+status` (substitute the configured interface name). Check the reported
+`l3_device`, IPv4 address, and default route. Then inspect `ubus call wanguard
+status` and distinguish `available:false` from `success:false` in each probe.
+The route must be reported by netifd for the selected logical interface; a
+route that exists elsewhere in the kernel table is not necessarily the WAN
+route that Wanguard should use.
+
+### Configuration changes do not appear
+
+When procd manages the service, use LuCI Save & Apply or:
+
+```sh
+/etc/init.d/wanguard reload
+```
+
+A manually launched foreground daemon is not controlled by the init script.
+Call `ubus call wanguard reload` for that process or stop and restart it.
+
+### Shutdown or memory diagnostics
+
+Build with the target OpenWrt toolchain and use the resulting target-compatible
+binary. The standalone Makefile tracks generated header dependencies; after
+changing toolchains, use `make clean && make`. A host binary linked against
+different ubus/ubox libraries is not a valid substitute for testing on the
+router.
+
+## Build and dependencies
+
+Initialize nested repositories with `git submodule update --init --recursive`.
+The standalone build needs C++20 and OpenWrt development headers/libraries for
+`libubus`, `libubox`, and `blobmsg_json`. The OpenWrt package recipe declares
+the runtime package dependencies. Wanguard uses the repository's C++ libraries
+through their `Makefile.inc` files.
+
+```sh
+make
+```
+
+The build creates `wanguardd`. `make test` runs the focused pure C++ diagnosis,
+probe, recovery, neighbor, lifecycle, startup, periodicity, coverage, and
+configuration-bootstrap checks. Live WAN recovery and reboot actions are not
+appropriate as routine tests; recovery defaults to `none`.
+
+## Maintainer checklist
+
+- Keep the daemon as the sole owner of monitoring state; LuCI consumes ubus.
+- Keep probes native and off the uloop thread.
+- Keep event, target, and persistent-file resource limits bounded.
+- Do not treat unavailable evidence as a failed probe.
+- Keep recovery opt-in and bounded, with `none` as the default.
+- Update `ARCHITECTURE.md`, this guide, UCI examples, and LuCI controls when
+  changing user-visible settings or state semantics.
+- Run only the build and focused checks needed for the change, then validate
+  target-specific service behavior on the intended OpenWrt release.

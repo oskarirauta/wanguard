@@ -82,6 +82,12 @@ return view.extend({
 		r.option(form.Flag,'on_dns_failure',_('Allow recovery actions for DNS-only failures'));
 		[['minimum_outage',_('Minimum outage before action'),30,86400],['max_attempts',_('Maximum attempts per process session'),0,10],['cooldown',_('Cooldown between actions'),60,86400],['verification_timeout',_('Recovery verification timeout (seconds)'),30,900]].forEach(function(x){var o=r.option(form.Value,x[0],x[1]);o.datatype='range('+x[2]+','+x[3]+')';});
 		var al=m.section(form.TypedSection,'alert',_('Local alert')); al.anonymous=true; al.option(form.Flag,'pcspeaker',_('Use PC speaker when WAN outage is confirmed'));
+		var h=m.section(form.TypedSection,'history',_('Event history')); h.anonymous=true;
+		h.option(form.Value,'max_events',_('In-memory events per session')).datatype='range(10,1000)';
+		var hp=h.option(form.Value,'persistent_path',_('Persistent event file path'));
+		hp.description=_('Leave empty to keep history in memory only. Use an existing directory on RAM storage or persistent storage.');
+		var he=h.option(form.Value,'persistent_max_events',_('Maximum persistent events')); he.datatype='range(10,5000)';
+		var hb=h.option(form.Value,'persistent_max_bytes',_('Maximum persistent file size (bytes)')); hb.datatype='range(4096,4194304)';
 		var current=statusPanel(data[1]);
 		var pauseDuration=E('input',{'type':'number','min':'0','max':'604800','value':'0','class':'cbi-input-text'});
 		var pauseReason=E('input',{'type':'text','maxlength':'160','value':'Planned maintenance','class':'cbi-input-text'});

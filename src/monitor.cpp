@@ -2,6 +2,7 @@
 #include "diagnosis.hpp"
 #include "neighbor.hpp"
 #include "config_bootstrap.hpp"
+#include "persistent_history.hpp"
 #include <fstream>
 #include <unistd.h>
 #include "ubus.hpp"
@@ -66,7 +67,10 @@ const std::string& fallback_config() {
 		"\toption verification_timeout '180'\n"
 		"\toption on_dns_failure '0'\n\n"
 		"config history 'limits'\n"
-		"\toption max_events '100'\n\n"
+		"\toption max_events '100'\n"
+		"\toption persistent_path ''\n"
+		"\toption persistent_max_events '500'\n"
+		"\toption persistent_max_bytes '262144'\n\n"
 		"config alert 'local'\n"
 		"\toption pcspeaker '0'\n";
 	return value;
@@ -141,6 +145,14 @@ void Monitor::reload() {
         cfg.timeout=std::clamp((int)number(option(p,"monitor","main","timeout","2"),2),1,30);
         cfg.startup_grace=std::clamp((int)number(option(p,"monitor","main","startup_grace","120"),120),0,1800);
         cfg.history_size=std::clamp((int)number(option(p,"history","limits","max_events","100"),100),10,1000);
+        cfg.persistent_history_path=option(p,"history","limits","persistent_path","");
+        if(cfg.persistent_history_path.size()>256 || (!cfg.persistent_history_path.empty() &&
+			(cfg.persistent_history_path.front()!='/' || cfg.persistent_history_path.find_first_of("\n\r")!=std::string::npos))) {
+			logger::warning["wanguard"] << "Ignoring invalid history persistent_path; expected an absolute path up to 256 characters." << std::endl;
+			cfg.persistent_history_path.clear();
+		}
+		cfg.persistent_history_size=std::clamp((int)number(option(p,"history","limits","persistent_max_events","500"),500),10,5000);
+		cfg.persistent_history_bytes=std::clamp((int)number(option(p,"history","limits","persistent_max_bytes","262144"),262144),4096,4194304);
         cfg.enabled=option(p,"monitor","main","enabled","1")!="0";
         cfg.alert=option(p,"alert","local","pcspeaker","0")=="1";
         cfg.recovery=option(p,"recovery","policy","action","none");
@@ -235,6 +247,31 @@ void Monitor::event(const std::string& type,const std::string& detail) {
 	if(type=="monitor_stopping") e["session_summary"]=coverage_status(std::chrono::steady_clock::now());
     e["observations"]=checks;
     events.push_back(e); while(events.size()>(size_t)cfg.history_size) events.pop_front();
+    if(!cfg.persistent_history_path.empty()) {
+		static const std::vector<std::string> persisted_types={
+			"monitor_starting","monitor_started","monitor_stopping","diagnosis_changed",
+			"connectivity_established",
+			"connectivity_lost","connectivity_restored","initial_connectivity_failure",
+			"monitor_pause_started","monitor_pause_ended","monitor_configuration_reloaded",
+			"monitor_configuration_reload_failed","monitor_configuration_enabled",
+			"monitor_configuration_disabled","recovery_started","recovery_verified",
+			"recovery_failed","recovery_verification_failed","recovery_verification_timeout",
+			"recovery_interface_up_requested","recovery_verification_skipped",
+			"reboot_requested","outage_started","outage_recovered"
+		};
+		if(std::find(persisted_types.begin(),persisted_types.end(),type)!=persisted_types.end()) {
+			int error=0;
+			if(!append_persistent_event(cfg.persistent_history_path,e.dump_minified(),
+				static_cast<size_t>(cfg.persistent_history_size),
+				static_cast<size_t>(cfg.persistent_history_bytes),error)) {
+				if(!persistent_history_warning) {
+					logger::warning["wanguard"] << "Cannot persist event history to "
+						<< cfg.persistent_history_path << ": " << std::strerror(error) << std::endl;
+					persistent_history_warning=true;
+				}
+			} else persistent_history_warning=false;
+		}
+	}
     auto& log=normal_log_event(type)?logger::info:logger::verbose;
 	log["wanguard"] << type << ": " << detail << std::endl;
 }
@@ -591,4 +628,28 @@ JSON Monitor::status() const {
     j["rx_bps"]=rx_bps; j["tx_bps"]=tx_bps;
     j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_machine.attempts(); return j;
 }
-JSON Monitor::history() const { std::vector<JSON> a; for(const auto& e:events) a.push_back(e); return JSON(a); }
+JSON Monitor::history() const {
+	std::vector<JSON> result;
+	std::vector<std::string> seen;
+	if(!cfg.persistent_history_path.empty()) {
+		for(const auto& line:read_persistent_events(cfg.persistent_history_path,
+			static_cast<size_t>(cfg.persistent_history_bytes))) {
+			try {
+				JSON e=JSON::parse(line);
+				std::string encoded=e.dump_minified();
+				if(std::find(seen.begin(),seen.end(),encoded)==seen.end()) {
+					seen.push_back(std::move(encoded));
+					result.push_back(std::move(e));
+				}
+			} catch(...) {}
+		}
+	}
+	for(const auto& e:events) {
+		std::string encoded=e.dump_minified();
+		if(std::find(seen.begin(),seen.end(),encoded)==seen.end()) {
+			seen.push_back(std::move(encoded));
+			result.push_back(e);
+		}
+	}
+	return JSON(result);
+}

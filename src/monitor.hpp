@@ -30,12 +30,14 @@ private:
     struct Config {
         std::string wan = "wan";
         int interval = 10, fail_count = 3, recover_count = 2, timeout = 2, startup_grace = 120;
-        int history_size = 100, min_outage = 120, max_attempts = 1, cooldown = 1800, verify_timeout = 180;
+        int history_size = 100, persistent_history_size = 500, persistent_history_bytes = 262144;
+        int min_outage = 120, max_attempts = 1, cooldown = 1800, verify_timeout = 180;
         bool enabled = false, alert = false, recover_dns = false;
         std::string recovery = "none", dns_name = "example.com";
         std::string ping_targets = "1.1.1.1 8.8.8.8";
         std::string local_dns_server = "127.0.0.1";
         std::string dns_servers = "1.1.1.1 8.8.8.8";
+        std::string persistent_history_path;
     } cfg;
     struct ProbeSnapshot {
         Diagnosis diagnosis;
@@ -54,6 +56,7 @@ private:
     int pause_duration_seconds = 0;
     CoverageTracker coverage;
     bool configuration_initialized = false;
+    bool persistent_history_warning = false;
     std::deque<JSON> events;
     std::deque<int64_t> connectivity_loss_times_ms;
     JSON checks;
