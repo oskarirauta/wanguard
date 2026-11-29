@@ -12,6 +12,10 @@
 #include <memory>
 #include <limits>
 
+#ifndef WANGUARD_VERSION
+#define WANGUARD_VERSION "0.9.0"
+#endif
+
 extern std::unique_ptr<ubus> bus;
 namespace {
 volatile std::sig_atomic_t received_signal=0;
@@ -25,8 +29,12 @@ int main(int argc,char** argv) {
     usage_t usage={
         .args={argc,argv},
         .info={
-            .name="wanguardd",
-            .version="0.1.0",
+            .name="wanguard",
+            .version=WANGUARD_VERSION,
+            .author="Oskari Rauta",
+            .copyright="2026, Oskari Rauta",
+            .usage="[options]",
+            .options_title="\nOptions:",
             .description="\nOpenWrt WAN connection monitor. Runtime policy and probe targets are configured through UCI.\n"
         },
         .options={
