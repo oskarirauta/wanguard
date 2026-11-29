@@ -15,7 +15,7 @@ struct Scenario {
 
 static DiagnosisFacts healthy_base() {
 	DiagnosisFacts f;
-	f.interface_up=true; f.has_ipv4=true; f.has_default_route=true;
+	f.interface_up=true; f.has_ipv4=true; f.route_information_available=true; f.has_default_route=true;
 	f.gateway_configured=true; f.gateway_probe_available=true; f.gateway_ping=true;
 	f.upstream_probe_available=true; f.upstream_probe_set_complete=true; f.upstream_ping=true;
 	f.local_dns_available=true; f.local_dns=true;
@@ -63,6 +63,7 @@ int main() {
 		{ "netifd interface down", []{ auto f=healthy_base(); f.interface_up=false; return f; }(), "interface_down", true, false, "confirmed" },
 		{ "no IPv4 address", []{ auto f=healthy_base(); f.has_ipv4=false; return f; }(), "no_ipv4", true, false, "confirmed" },
 		{ "no default route", []{ auto f=healthy_base(); f.has_default_route=false; return f; }(), "no_default_route", true, false, "confirmed" },
+		{ "route list unavailable", []{ auto f=healthy_base(); f.route_information_available=false; return f; }(), "route_information_unavailable", false, false, "inconclusive" },
 		{ "all probes unavailable", no_probe, "probe_unavailable", false, false, "inconclusive" },
 		{ "gateway responds but internet probes unavailable", gateway_only, "gateway_only_reachable", false, false, "inconclusive" },
 		{ "gateway fails while internet probes unavailable", gateway_only_failed, "gateway_unreachable_unconfirmed", false, false, "inconclusive" },
@@ -97,4 +98,7 @@ int main() {
 		assert(result.confidence==scenario.confidence);
 		assert(result.conclusive==(result.confidence!="inconclusive"));
 	}
+	assert(is_ipv4_default_route("0.0.0.0","0"));
+	assert(is_ipv4_default_route("0.0.0.0","0.0.0.0"));
+	assert(!is_ipv4_default_route("46.149.100.0","24"));
 }

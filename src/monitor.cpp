@@ -308,12 +308,13 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 	std::string gateway;
 	try {
 		JSON routes=wan["route"];
-		for(size_t i=0;i<routes.size();++i) if(routes[i]["target"].to_string()=="0.0.0.0" &&
-			(routes[i]["mask"].to_string().empty() || routes[i]["mask"].to_string()=="0.0.0.0")) {
+		f.route_information_available=wan.contains("route") && routes.type()==JSON::ARRAY;
+		for(size_t i=0;i<routes.size();++i) if(is_ipv4_default_route(routes[i]["target"].to_string(),routes[i]["mask"].to_string())) {
 			f.has_default_route=true; gateway=routes[i]["nexthop"].to_string(); f.gateway_configured=!gateway.empty(); break;
 		}
 	} catch(...) {}
 	s["interface_up"]=f.interface_up; s["ipv4_addresses"]=wan["ipv4-address"]; s["has_ipv4"]=f.has_ipv4;
+	s["netifd_route_information_available"]=f.route_information_available; s["netifd_routes"]=wan["route"];
 	s["physical_carrier_known"]=f.carrier_known; s["physical_carrier"]=f.carrier;
 	s["l3_device"]=device; s["gateway"]=gateway; s["gateway_configured"]=f.gateway_configured; s["has_default_route"]=f.has_default_route;
 	JSON ping_tests(std::vector<JSON>{}), dns_tests(std::vector<JSON>{});

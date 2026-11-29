@@ -69,6 +69,10 @@ ubus call network.interface.wan status
 ubus call wanguard status
 ```
 
+In `checks.netifd_routes`, the default route should be visible with target
+`0.0.0.0`, mask `0` (or `0.0.0.0`), and its WAN gateway. A valid route must not
+be diagnosed as `no_default_route`.
+
 ## Pause and resume
 
 Start a short planned pause:

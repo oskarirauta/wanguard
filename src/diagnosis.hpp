@@ -7,6 +7,7 @@ struct DiagnosisFacts {
 	bool carrier_known = false;
 	bool interface_up = false;
 	bool has_ipv4 = false;
+	bool route_information_available = false;
 	bool has_default_route = false;
 	bool gateway_configured = false;
 	bool gateway_ping = false;
@@ -20,6 +21,10 @@ struct DiagnosisFacts {
 	bool external_dns_available = false;
 	bool external_dns_set_complete = false;
 };
+
+inline bool is_ipv4_default_route(const std::string& target,const std::string& mask) {
+	return target=="0.0.0.0" && (mask.empty() || mask=="0" || mask=="0.0.0.0");
+}
 
 struct Diagnosis {
 	std::string code;
@@ -37,6 +42,8 @@ inline Diagnosis classify_wan(const DiagnosisFacts& f) {
 		return { "interface_down", "netifd reports the configured WAN interface is down.", true, false };
 	if (!f.has_ipv4)
 		return { "no_ipv4", "netifd reports no IPv4 address on the WAN interface.", true, false };
+	if (!f.route_information_available)
+		return { "route_information_unavailable", "netifd did not provide a usable IPv4 route list; the monitor cannot confirm whether a default route exists.", false, false, false, "inconclusive" };
 	if (!f.has_default_route)
 		return { "no_default_route", "netifd reports no IPv4 default route for the WAN interface.", true, false };
 

@@ -75,7 +75,7 @@ state-change events copy that check snapshot into history. Current checks are:
 | --- | --- | --- |
 | Carrier | `/sys/class/net/<l3_device>/carrier`, when available | Known carrier-down means link failure. Missing carrier data is unknown. |
 | Interface/address | `network.interface.<name> status` via ubus | Down interface or missing IPv4 address is a connectivity failure. |
-| Default route | IPv4 default route in that netifd status | Missing route is a connectivity failure. |
+| Default route | IPv4 default route in that netifd status | A `0.0.0.0` target with mask `0` or `0.0.0.0` is the default route. An available route list with no default is a connectivity failure; a missing/unusable route list is inconclusive. |
 | Gateway | Native ICMP echo to the netifd-reported next hop | A non-response is recorded without attributing its cause. |
 | Gateway neighbor | Kernel rtnetlink neighbor dump for the configured next hop and L3 device | `FAILED`/`INCOMPLETE` are recorded as link-layer evidence; `STALE` is not treated as failure. This never independently triggers recovery. |
 | Upstream | Native ICMP echoes to configured IPv4 targets, bound to the reported layer-3 device | One reachable target is sufficient for ICMP reachability. |
@@ -104,6 +104,7 @@ outage or recovery.
 | Observation | Diagnosis | Connectivity outage? | Confidence |
 | --- | --- | --- | --- |
 | Carrier down, interface down, no IPv4, or no default route | Specific structural failure (`physical_link_down`, `interface_down`, `no_ipv4`, `no_default_route`) | Yes | Confirmed |
+| netifd route list missing or unusable | `route_information_unavailable` | No | Inconclusive |
 | All upstream ICMP and external DNS probes unavailable | `probe_unavailable` (or gateway-only result if gateway ICMP ran) | No | Inconclusive |
 | Upstream ICMP and every external DNS server were available and failed | `gateway_unreachable` only when gateway ICMP also ran and failed; otherwise `upstream_unreachable` | Yes | Confirmed |
 | Upstream ICMP unavailable or fails while external DNS works | `icmp_probe_unavailable`, `icmp_unconfirmed`, or `upstream_icmp_unresponsive` according to availability | No | Partial or inconclusive |
