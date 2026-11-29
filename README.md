@@ -75,3 +75,7 @@ ubus call wanguard resume '{"reason":"maintenance complete"}'
 Use a duration of `0` for a pause that continues until `resume` is called.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the component and diagnosis model.
+For the first monitor-only on-router validation, follow
+[ROUTER_TEST.md](ROUTER_TEST.md). Build the `.ipk` using the OpenWrt SDK that
+matches the router's release and target; do not reuse a package built for a
+different OpenWrt release.
