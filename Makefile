@@ -4,7 +4,7 @@ CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic
 INCLUDES += -I./src -I./json/include -I./ubus/include -I./logger/include -I./syslog/include -I./signal/include
 LIBS += -lubox -lblobmsg_json -lubus
 OBJS_DIR := objs
-APP_OBJS := $(OBJS_DIR)/main.o $(OBJS_DIR)/monitor.o $(OBJS_DIR)/probes.o
+APP_OBJS := $(OBJS_DIR)/main.o $(OBJS_DIR)/monitor.o $(OBJS_DIR)/probes.o $(OBJS_DIR)/neighbor.o
 include json/Makefile.inc
 include ubus/Makefile.inc
 include logger/Makefile.inc
@@ -23,6 +23,8 @@ $(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp src/recovery.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 $(OBJS_DIR)/probes.o: src/probes.cpp src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
+$(OBJS_DIR)/neighbor.o: src/neighbor.cpp src/neighbor.hpp
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 
 wanguardd: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $(SIGNAL_OBJS) $(UCI_OBJS) $(COMMON_OBJS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(LIBS) -o $@
@@ -33,13 +35,17 @@ $(OBJS_DIR)/diagnosis-test: tests/diagnosis.cpp src/diagnosis.hpp
 $(OBJS_DIR)/recovery-test: tests/recovery.cpp src/recovery.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
 
+$(OBJS_DIR)/neighbor-test: tests/neighbor.cpp src/neighbor.cpp src/neighbor.hpp
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/neighbor.cpp src/neighbor.cpp
+
 $(OBJS_DIR)/probes-test: tests/probes.cpp src/probes.cpp src/probes.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/probes.cpp src/probes.cpp
 
-test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-test
+test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-test $(OBJS_DIR)/neighbor-test
 	$(OBJS_DIR)/diagnosis-test
 	$(OBJS_DIR)/probes-test
 	$(OBJS_DIR)/recovery-test
+	$(OBJS_DIR)/neighbor-test
 
 clean:
 	rm -rf $(OBJS_DIR) wanguardd

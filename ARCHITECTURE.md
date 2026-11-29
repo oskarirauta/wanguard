@@ -48,18 +48,20 @@ state-change events copy that check snapshot into history. Current checks are:
 | Carrier | `/sys/class/net/<l3_device>/carrier`, when available | Known carrier-down means link failure. Missing carrier data is unknown. |
 | Interface/address | `network.interface.<name> status` via ubus | Down interface or missing IPv4 address is a connectivity failure. |
 | Default route | IPv4 default route in that netifd status | Missing route is a connectivity failure. |
-| Gateway | Native ICMP echo to the netifd-reported next hop | Diagnostic only; gateway ICMP may be filtered. |
+| Gateway | Native ICMP echo to the netifd-reported next hop | A non-response is recorded without attributing its cause. |
+| Gateway neighbor | Kernel rtnetlink neighbor dump for the configured next hop and L3 device | `FAILED`/`INCOMPLETE` are recorded as link-layer evidence; `STALE` is not treated as failure. This never independently triggers recovery. |
 | Upstream | Native ICMP echoes to configured IPv4 targets, bound to the reported layer-3 device | One reachable target is sufficient for ICMP reachability. |
 | Router DNS | Native UDP DNS query through the configured local resolver | Diagnoses the router's local DNS path. |
 | External DNS | Native UDP DNS query to configured IPv4 servers, bound to the WAN device | Tests DNS without depending on the local resolver cache. |
 
 Link/interface/address/route failure or simultaneous failure of upstream ICMP
 and all external DNS probes is a connectivity outage. If DNS succeeds while
-ICMP fails, the monitor reports `upstream_icmp_unresponsive` and does not trigger WAN
-recovery. A failed gateway ping does not imply an outage when upstream probes
-work; it is reported as `gateway_icmp_unresponsive`. These labels report the
-measurement without presuming ICMP filtering as the cause. DNS-only failures are recorded
-and can alarm, but recovery for them is separately opt-in
+available upstream ICMP probes receive no replies, the monitor reports
+`upstream_icmp_unresponsive` and does not trigger WAN recovery. A failed
+gateway ping does not imply an outage when upstream probes work; it is reported
+as `gateway_icmp_unresponsive`. These labels report the measurement without
+presuming ICMP filtering as the cause. DNS-only failures are recorded and can
+alarm, but recovery for them is separately opt-in
 (`recovery.policy.on_dns_failure`, off by default).
 
 ### Classification table
@@ -111,14 +113,12 @@ may trigger recovery.
 The first implementation stays focused on reliable IPv4 diagnosis. Candidate
 increments, in priority order, are:
 
-1. Read the configured gateway's rtnetlink neighbor state and record it as
-   evidence only; it must not independently trigger recovery.
-2. Distinguish startup acquisition (`initial_connectivity_failure` and
+1. Distinguish startup acquisition (`initial_connectivity_failure` and
    `connectivity_established`) from loss and restoration after a connection was
    established.
-3. Summarize outage spacing and variability after enough events exist; report
+2. Summarize outage spacing and variability after enough events exist; report
    periodicity as an observation without guessing a root cause.
-4. Add optional bounded persistence for meaningful events, with a UCI path so
+3. Add optional bounded persistence for meaningful events, with a UCI path so
    users can choose RAM or persistent storage.
 
 Every setting is validated and clamped to safe limits. Unknown or invalid

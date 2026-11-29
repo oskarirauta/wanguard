@@ -4,8 +4,10 @@
 
 Wanguard is an OpenWrt C++ WAN monitor with a ubus API and LuCI application.
 It distinguishes WAN interface state, IPv4 assignment, upstream reachability,
-and DNS resolution. It keeps a bounded in-memory event history and logs state
-changes instead of every probe.
+DNS resolution, and the kernel's IPv4 neighbor state for the configured gateway.
+Neighbor information is diagnostic evidence only and never triggers recovery
+on its own. It keeps a bounded in-memory event history and logs state changes
+instead of every probe.
 
 Recovery defaults to **monitor only** (`action 'none'`). Users can explicitly
 choose a WAN restart or router reboot and configure outage thresholds, attempt
@@ -33,7 +35,8 @@ make
 
 The standalone build needs OpenWrt development headers/libraries for `libubus`,
 `libubox`, and `blobmsg_json`. It does not shell out to `curl`, `ping`,
-`nslookup`, or `timeout`: ICMP and DNS probes are implemented inside Wanguard.
+`nslookup`, or `timeout`: ICMP, DNS, and gateway-neighbor queries use native
+Linux sockets and rtnetlink inside Wanguard.
 The files under `package/` and `luci/` are OpenWrt
 package recipes; register those recipe directories in an OpenWrt build tree and
 build `wanguard` and `luci-app-wanguard` through its package menu.

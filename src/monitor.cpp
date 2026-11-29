@@ -1,5 +1,6 @@
 #include "monitor.hpp"
 #include "diagnosis.hpp"
+#include "neighbor.hpp"
 #include <fstream>
 #include <unistd.h>
 #include "ubus.hpp"
@@ -100,6 +101,7 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 	s["sources"]["carrier"]="sysfs: /sys/class/net/<l3_device>/carrier";
 	s["sources"]["icmp"]="native ICMP echo socket";
 	s["sources"]["dns"]="native UDP DNS query";
+	s["sources"]["gateway_neighbor"]="rtnetlink RTM_GETNEIGH";
 	try { f.interface_up=wan["up"].to_bool(); } catch(...) {}
 	f.has_ipv4=wan["ipv4-address"].size()>0;
 	std::string device;
@@ -143,6 +145,15 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 			JSON external_json=probe_json("dns_external",server,device,p); external_json["name"]=cfg.dns_name; dns_tests.append(external_json);
 		}
 	}
+	NeighborResult neighbor;
+	if(f.gateway_configured && !device.empty() && (!f.carrier_known || f.carrier) && f.interface_up && f.has_ipv4 && f.has_default_route)
+		neighbor=query_ipv4_neighbor(gateway,device);
+	else neighbor.state_name="not_applicable";
+	JSON neighbor_json; neighbor_json["available"]=neighbor.available; neighbor_json["found"]=neighbor.found;
+	neighbor_json["state"]=neighbor.state_name; neighbor_json["state_bits"]=neighbor.state;
+	if(!neighbor.mac.empty()) neighbor_json["mac"]=neighbor.mac;
+	if(neighbor.error_code) { neighbor_json["error_code"]=neighbor.error_code; neighbor_json["error"]=std::strerror(neighbor.error_code); }
+	s["gateway_neighbor"]=neighbor_json;
 	s["gateway_probe_available"]=f.gateway_probe_available; s["gateway_reachable"]=f.gateway_ping;
 	s["upstream_probe_available"]=f.upstream_probe_available; s["upstream_reachable"]=f.upstream_ping;
 	s["local_dns_probe_available"]=f.local_dns_available; s["external_dns_probe_available"]=f.external_dns_available;
