@@ -123,6 +123,7 @@ void Monitor::reload() {
 		diagnosis_confidence="inconclusive"; diagnosis_conclusive=false;
 		if(!paused) coverage.transition(CoverageState::configuration_disabled,std::chrono::steady_clock::now());
 		if(was_enabled) event("monitor_configuration_disabled","UCI configuration file is unavailable; monitoring remains disabled.");
+		if(!initial_load) event("monitor_configuration_reload_failed","UCI configuration file is unavailable.");
 		return;
 	}
     try {
@@ -169,7 +170,13 @@ void Monitor::reload() {
 				if(first_check_completed) next_check=std::chrono::steady_clock::now();
 			}
         }
-    } catch(const std::exception& e) { logger::warning << "Cannot load UCI config: " << e.what() << std::endl; }
+    } catch(const std::exception& e) {
+		logger::warning << "Cannot load UCI config: " << e.what() << std::endl;
+		if(!initial_load) event("monitor_configuration_reload_failed",e.what());
+		return;
+	}
+	if(!initial_load)
+		event("monitor_configuration_reloaded","interface="+cfg.wan+"; enabled="+(cfg.enabled?"true":"false")+"; interval_seconds="+std::to_string(cfg.interval)+"; recovery_action="+cfg.recovery);
 }
 int Monitor::interval() const {
 	if(!cfg.enabled) return 1000;
