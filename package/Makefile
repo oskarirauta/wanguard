@@ -20,7 +20,7 @@ endef
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	cp -r $(CURDIR)/../src $(CURDIR)/../json $(CURDIR)/../ubus $(CURDIR)/../logger $(CURDIR)/../syslog $(CURDIR)/../signal $(CURDIR)/../uci $(CURDIR)/../common $(CURDIR)/Makefile $(PKG_BUILD_DIR)/
+	cp -r $(CURDIR)/../src $(CURDIR)/../json $(CURDIR)/../ubus $(CURDIR)/../logger $(CURDIR)/../syslog $(CURDIR)/../signal $(CURDIR)/../uci $(CURDIR)/../common $(CURDIR)/../usage $(CURDIR)/Makefile $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile

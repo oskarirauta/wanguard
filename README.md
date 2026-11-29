@@ -63,6 +63,11 @@ but no ICMP API, so Wanguard implements ICMP and UDP DNS probes itself using
 Linux/POSIX sockets. The optional speaker alarm uses the kernel console ioctl
 and requires PC speaker support in the router kernel.
 
+`wanguardd --help` lists the command-line options. `-v` / `--verbose` enables
+verbose event logging and `-d` / `--debug` enables debug logging; `-h` / `--help`
+and `-V` / `--version` print information and exit. The service defaults to the
+normal `info` logging level.
+
 Run the standalone diagnosis tests with `make test`; `make` builds the daemon.
 
 ## Configuration and API

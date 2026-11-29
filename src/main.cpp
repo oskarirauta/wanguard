@@ -4,9 +4,11 @@
 #include "uci.hpp"
 #include "signal.hpp"
 #include "uloop.hpp"
+#include "usage.hpp"
 #include <chrono>
 #include <csignal>
 #include <ctime>
+#include <iostream>
 #include <memory>
 #include <limits>
 
@@ -19,7 +21,40 @@ SIG daemon_signals={
 };
 }
 
-int main() {
+int main(int argc,char** argv) {
+    usage_t usage={
+        .args={argc,argv},
+        .info={
+            .name="wanguardd",
+            .version="0.1.0",
+            .description="\nOpenWrt WAN connection monitor. Runtime policy and probe targets are configured through UCI.\n"
+        },
+        .options={
+            {"help",{.key="h",.word="help",.desc="Show this help and exit"}},
+            {"verbose",{.key="v",.word="verbose",.desc="Enable verbose event logging"}},
+            {"debug",{.key="d",.word="debug",.desc="Enable debug logging"}},
+            {"version",{.key="V",.word="version",.desc="Show version and exit"}}
+        }
+    };
+
+    if(usage["help"]) {
+        std::cout << usage << "\n" << usage.help() << std::endl;
+        return 0;
+    }
+    if(usage["version"]) {
+        std::cout << usage.version() << std::endl;
+        return 0;
+    }
+    if(!usage.validated) {
+        std::cerr << "Command-line argument errors:\n" << usage.errors() << "\n" << usage.help() << std::endl;
+        return 2;
+    }
+
+    if(usage["debug"])
+        logger::loglevel(logger::debug);
+    else if(usage["verbose"])
+        logger::loglevel(logger::verbose);
+
     const auto process_started=std::chrono::steady_clock::now();
     const auto process_wall_started=std::time(nullptr);
     logger::prefix="wanguardd";

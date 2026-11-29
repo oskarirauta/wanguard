@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := all
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic -Wno-unused-parameter -Wno-ignored-qualifiers
-INCLUDES += -I./src -I./json/include -I./ubus/include -I./logger/include -I./syslog/include -I./signal/include
+INCLUDES += -I./src -I./json/include -I./ubus/include -I./logger/include -I./syslog/include -I./signal/include -I./usage/include
 LIBS += -lubox -lblobmsg_json -lubus
 OBJS_DIR := objs
 APP_OBJS := $(OBJS_DIR)/main.o $(OBJS_DIR)/monitor.o $(OBJS_DIR)/probes.o $(OBJS_DIR)/neighbor.o
@@ -12,12 +12,13 @@ include syslog/Makefile.inc
 include signal/Makefile.inc
 include uci/Makefile.inc
 include common/Makefile.inc
+include usage/Makefile.inc
 
 all: wanguardd
 
 $(shell mkdir -p $(OBJS_DIR))
 
-$(OBJS_DIR)/main.o: src/main.cpp
+$(OBJS_DIR)/main.o: src/main.cpp usage/include/usage.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 $(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp src/recovery.hpp src/lifecycle.hpp src/startup.hpp src/periodicity.hpp src/coverage.hpp src/config_bootstrap.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
@@ -26,7 +27,7 @@ $(OBJS_DIR)/probes.o: src/probes.cpp src/probes.hpp src/dns_wire.hpp
 $(OBJS_DIR)/neighbor.o: src/neighbor.cpp src/neighbor.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 
-wanguardd: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $(SIGNAL_OBJS) $(UCI_OBJS) $(COMMON_OBJS)
+wanguardd: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $(SIGNAL_OBJS) $(UCI_OBJS) $(COMMON_OBJS) $(USAGE_OBJS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(LIBS) -o $@
 
 $(OBJS_DIR)/diagnosis-test: tests/diagnosis.cpp src/diagnosis.hpp
