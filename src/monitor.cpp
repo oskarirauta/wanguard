@@ -29,6 +29,7 @@ uint64_t counter(const std::string& device, const char* name) {
 JSON probe_json(const std::string& method,const std::string& target,const std::string& device,const ProbeResult& r) {
 	JSON j; j["method"]=method; j["target"]=target; j["success"]=r.success;
 	j["available"]=r.available; j["timed_out"]=r.timed_out; j["duration_ms"]=r.duration_ms;
+	j["truncated"]=r.truncated;
 	j["error_code"]=r.error_code; j["device"]=device;
 	if(r.error_code) j["error"]=std::strerror(r.error_code);
 	if(r.response_code>=0) j["dns_response_code"]=r.response_code;

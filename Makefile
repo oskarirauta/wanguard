@@ -21,7 +21,7 @@ $(OBJS_DIR)/main.o: src/main.cpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 $(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
-$(OBJS_DIR)/probes.o: src/probes.cpp src/probes.hpp
+$(OBJS_DIR)/probes.o: src/probes.cpp src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 
 wanguardd: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $(SIGNAL_OBJS) $(UCI_OBJS) $(COMMON_OBJS)

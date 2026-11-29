@@ -6,6 +6,7 @@ struct ProbeResult {
 	bool available = false;
 	bool success = false;
 	bool timed_out = false;
+	bool truncated = false;
 	int error_code = 0;
 	int response_code = -1;
 	int answer_count = 0;

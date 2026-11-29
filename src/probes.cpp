@@ -1,4 +1,5 @@
 #include "probes.hpp"
+#include "dns_wire.hpp"
 
 #include <array>
 #include <atomic>
@@ -37,24 +38,6 @@ int wait_readable(int fd,int timeout_ms) {
 	int rc;
 	do { rc=poll(&pfd,1,timeout_ms); } while(rc<0 && errno==EINTR);
 	return rc;
-}
-
-bool encode_name(const std::string& name,std::vector<uint8_t>& out) {
-	if(name.empty() || name.front()=='.' || name.front()=='-' || name.size()>253) return false;
-	size_t start=0;
-	while(start<name.size()) {
-		size_t end=name.find('.',start);
-		if(end==std::string::npos) end=name.size();
-		size_t n=end-start;
-		if(n==0 || n>63 || name[start]=='-' || name[end-1]=='-') return false;
-		for(size_t i=start;i<end;++i)
-			if(!((name[i]>='a'&&name[i]<='z')||(name[i]>='A'&&name[i]<='Z')||(name[i]>='0'&&name[i]<='9')||name[i]=='-')) return false;
-		out.push_back((uint8_t)n);
-		out.insert(out.end(),name.begin()+start,name.begin()+end);
-		start=end+1;
-	}
-	out.push_back(0);
-	return true;
 }
 
 ProbeResult finish(ProbeResult r,Clock::time_point start) {
@@ -106,13 +89,11 @@ ProbeResult icmp_probe(const std::string& host,const std::string& device,int tim
 
 ProbeResult dns_probe(const std::string& name,const std::string& server,const std::string& device,int timeout_seconds) {
 	auto start=Clock::now(); ProbeResult result;
-	if(server!="127.0.0.1" && device.empty()) { result.error_code=ENODEV; return finish(result,start); }
 	sockaddr_in dest{}; dest.sin_family=AF_INET; dest.sin_port=htons(53);
 	if(inet_pton(AF_INET,server.c_str(),&dest.sin_addr)!=1) { result.error_code=EINVAL; return finish(result,start); }
-	std::vector<uint8_t> query(12,0);
-	uint16_t id=sequence.fetch_add(1); query[0]=(uint8_t)(id>>8); query[1]=(uint8_t)id; query[2]=1; query[5]=1;
-	if(!encode_name(name,query)) { result.error_code=EINVAL; return finish(result,start); }
-	query.insert(query.end(),{0,1,0,1});
+	uint16_t id=sequence.fetch_add(1);
+	std::vector<uint8_t> query;
+	if(!dns_wire::build_a_query(name,id,query)) { result.error_code=EINVAL; return finish(result,start); }
 	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,IPPROTO_UDP);
 	if(fd<0) { result.error_code=errno; return finish(result,start); }
 	if(!bind_device(fd,device)) { result.error_code=errno; close(fd); return finish(result,start); }
@@ -125,8 +106,10 @@ ProbeResult dns_probe(const std::string& name,const std::string& server,const st
 	ssize_t n=recvfrom(fd,response.data(),response.size(),0,(sockaddr*)&from,&from_len);
 	if(n<0) { result.error_code=errno; close(fd); return finish(result,start); }
 	close(fd);
-	if(n<12 || from.sin_addr.s_addr!=dest.sin_addr.s_addr || from.sin_port!=dest.sin_port || response[0]!=(uint8_t)(id>>8) || response[1]!=(uint8_t)id || !(response[2]&0x80)) { result.error_code=EPROTO; return finish(result,start); }
-	result.response_code=response[3]&0x0f; result.answer_count=(response[6]<<8)|response[7];
-	result.success=result.response_code==0 && result.answer_count>0;
+	if(from.sin_addr.s_addr!=dest.sin_addr.s_addr || from.sin_port!=dest.sin_port) { result.error_code=EPROTO; return finish(result,start); }
+	auto parsed=dns_wire::parse_response(response.data(),(size_t)n,id);
+	if(!parsed.valid) { result.error_code=EPROTO; return finish(result,start); }
+	result.response_code=parsed.rcode; result.answer_count=parsed.answers; result.truncated=parsed.truncated;
+	result.success=parsed.success;
 	return finish(result,start);
 }
