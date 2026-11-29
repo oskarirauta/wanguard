@@ -15,6 +15,9 @@ function statusPanel(status) {
 	var state = status.state || 'starting';
 	var startedAt = status.started_at ? new Date(status.started_at * 1000).toLocaleString() : _('Unknown');
 	var facts = status.checks || {};
+	var periodicity = status.periodicity || {};
+	var periodicityText = periodicity.status === 'regular_spacing_observed' ? _('Regular outage spacing observed; this does not identify a cause') :
+		periodicity.status === 'no_regular_spacing_observed' ? _('No regular outage spacing detected') : _('Not enough confirmed connectivity losses to assess spacing');
 	var evidence = E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(facts, null, 2));
 	return E('div', { 'class': 'cbi-section' }, [
 		E('h3', {}, _('Current diagnosis')),
@@ -28,6 +31,9 @@ function statusPanel(status) {
 		E('p', {}, [E('strong', {}, _('Session transitions: ')), _('Initial failures'), ': ' + (status.initial_connectivity_failures || 0) + ', ', _('Established'), ': ' + (status.connectivity_establishments || 0) + ', ', _('Later losses'), ': ' + (status.connectivity_losses || 0) + ', ', _('Restorations'), ': ' + (status.connectivity_restorations || 0)]),
 		E('h4', {}, _('Observed evidence')),
 		evidence,
+		E('h4', {}, _('Outage timing pattern')),
+		E('p', {}, periodicityText),
+		E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(periodicity, null, 2)),
 		E('p', {}, [E('strong', {}, _('Recovery phase: ')), status.recovery_phase || 'idle'])
 	]);
 }

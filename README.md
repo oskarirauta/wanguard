@@ -11,6 +11,8 @@ instead of every probe. The session tracks initial connectivity acquisition
 separately from later connection losses and restorations.
 The daemon records its start time and uses a configurable 120-second soft-start
 period by default; it makes no WAN status requests or probes during that period.
+It also summarizes the timing of repeated confirmed connectivity losses without
+inferring their cause.
 
 Recovery defaults to **monitor only** (`action 'none'`). Users can explicitly
 choose a WAN restart or router reboot and configure outage thresholds, attempt

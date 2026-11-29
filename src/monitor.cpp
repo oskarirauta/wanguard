@@ -100,6 +100,7 @@ void Monitor::sound(bool on) const {
 }
 void Monitor::event(const std::string& type,const std::string& detail) {
     JSON e; e["time"]=std::to_string((long long)time(nullptr)); e["type"]=type; e["diagnosis"]=diagnosis; e["detail"]=detail;
+	e["uptime_seconds"]=(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-started).count();
 	e["confidence"]=diagnosis_confidence; e["conclusive"]=diagnosis_conclusive;
     e["observations"]=checks;
     events.push_back(e); while(events.size()>(size_t)cfg.history_size) events.pop_front();
@@ -202,6 +203,10 @@ void Monitor::apply(const ProbeSnapshot& result) {
 	if(!lifecycle_event.empty()) {
 		event(lifecycle_event,diagnosis+": "+diagnosis_reason);
 		if(lifecycle_event=="initial_connectivity_failure" || lifecycle_event=="connectivity_lost") outage_connectivity_loss=true;
+		if(lifecycle_event=="connectivity_lost") {
+			connectivity_loss_times_ms.push_back(std::chrono::duration_cast<std::chrono::milliseconds>(metric_now-started).count());
+			while(connectivity_loss_times_ms.size()>32) connectivity_loss_times_ms.pop_front();
+		}
 	}
 	bool bad=connectivity_lost || dns_problem;
 	if(bad) {
@@ -328,6 +333,15 @@ JSON Monitor::status() const {
     j["connectivity_losses"]=connectivity_lifecycle.losses_count();
     j["connectivity_establishments"]=connectivity_lifecycle.establishments_count();
     j["connectivity_restorations"]=connectivity_lifecycle.restorations_count();
+    auto periodicity=summarize_periodicity(connectivity_loss_times_ms);
+	JSON period; period["status"]=!periodicity.enough_samples?"insufficient_samples":periodicity.periodic?"regular_spacing_observed":"no_regular_spacing_observed";
+	period["periodic"]=periodicity.periodic; period["event_count"]=periodicity.event_count;
+	period["interval_count"]=periodicity.interval_count; period["minimum_events"]=5;
+	period["maximum_variation_percent"]=10; period["retained_event_limit"]=32;
+	period["mean_seconds"]=periodicity.mean_seconds; period["median_seconds"]=periodicity.median_seconds;
+	period["standard_deviation_seconds"]=periodicity.standard_deviation_seconds;
+	period["variation_percent"]=periodicity.variation_percent; period["check_interval_seconds"]=cfg.interval;
+	j["periodicity"]=period;
     j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());
     j["check_in_progress"]=status_pending || worker_active;
     j["rx_bps"]=checks["rx_bps"]; j["tx_bps"]=checks["tx_bps"];

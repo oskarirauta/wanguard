@@ -101,6 +101,18 @@ and confidence separately from its evidence so an unavailable probe cannot be
 mistaken for a failed probe. It also exposes the session connectivity lifecycle
 state and transition counters.
 
+### Outage spacing summary
+
+Only confirmed `connectivity_lost` transitions after a prior
+`connectivity_established` count as spacing samples; initial acquisition
+failures and DNS-only degradation are excluded. The daemon retains the latest
+32 monotonic timestamps in memory. It reports mean, median, population standard
+deviation, and coefficient of variation for consecutive intervals. A pattern
+is marked regular only after five loss events (four intervals) when the
+coefficient of variation is at most 10%. The check interval is included because
+it limits timing precision. This is a timing observation, not a root-cause
+claim, and the summary resets with the daemon session.
+
 Wanguard intentionally diagnoses the IPv4 WAN path only. Probe target lists
 are capped, IPv4 addresses and DNS names are validated in-process, and each
 result records its target, method, success, and elapsed milliseconds. IPv6 state
@@ -125,9 +137,7 @@ may trigger recovery.
 The first implementation stays focused on reliable IPv4 diagnosis. Candidate
 increments, in priority order, are:
 
-1. Summarize outage spacing and variability after enough events exist; report
-   periodicity as an observation without guessing a root cause.
-2. Add optional bounded persistence for meaningful events, with a UCI path so
+1. Add optional bounded persistence for meaningful events, with a UCI path so
    users can choose RAM or persistent storage.
 
 Every setting is validated and clamped to safe limits. Unknown or invalid

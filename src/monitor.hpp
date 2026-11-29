@@ -11,6 +11,7 @@
 #include "recovery.hpp"
 #include "lifecycle.hpp"
 #include "startup.hpp"
+#include "periodicity.hpp"
 
 class Monitor {
 public:
@@ -42,6 +43,7 @@ private:
     std::chrono::steady_clock::time_point started, outage_started, last_recovery;
     std::time_t wall_started = 0;
     std::deque<JSON> events;
+    std::deque<int64_t> connectivity_loss_times_ms;
     JSON checks;
     std::string diagnosis = "starting";
     std::string diagnosis_reason = "No completed check cycle yet.";
