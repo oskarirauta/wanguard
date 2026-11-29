@@ -50,6 +50,10 @@ int main() {
             monitor->tick();
             if(received_signal && monitor->shutdown_ready()) {
                 monitor->shutdown(SIG::to_string(received_signal));
+                // ubus owns uloop timers and file descriptors. Tear it down
+                // while uloop is still initialized, before run() calls
+                // uloop_done(); the global unique_ptr otherwise outlives it.
+                bus.reset();
                 uloop::exit(0);
                 return 1000;
             }
@@ -57,10 +61,12 @@ int main() {
         }, 0);
         uloop::run();
         monitor->shutdown(received_signal?SIG::to_string(received_signal):"event_loop_exit");
-        daemon_signals.uninstall();
+        // process is about to exit; leave installed handlers in place during
+        // static teardown rather than changing signal disposition mid-cleanup.
     } catch(const std::exception& e) {
         if(monitor) monitor->shutdown("exception");
-        if(SIG::is_registered()) SIG::uninstall();
+        // Construction may have initialized uloop even if startup failed.
+        bus.reset();
         logger::error << "Startup failed: " << e.what() << std::endl;
         return 1;
     }

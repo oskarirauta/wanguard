@@ -38,15 +38,27 @@ opkg install /tmp/wanguard_*.ipk
 /etc/init.d/wanguard start
 ```
 
-Immediately query status. With the default 120-second soft start, expect
-`startup_grace_active: true`, a positive
-`startup_grace_remaining_seconds`, `check_in_progress: false`, and no outage
-counter increments during the grace period:
+The shipped sample is disabled. Immediately query status and confirm
+`monitor_enabled: false`, `paused: false`, and coverage state
+`configuration_disabled`; no probes or outage counters should advance:
 
 ```sh
 ubus call wanguard status
 ubus call wanguard history
 ```
+
+After reviewing the generated configuration, enable monitoring explicitly and
+reload the daemon's UCI settings:
+
+```sh
+uci set wanguard.main.enabled='1'
+uci commit wanguard
+ubus call wanguard reload '{}'
+```
+
+Wait through the configured 120-second soft start. During that interval,
+expect `startup_grace_active: true`, a positive
+`startup_grace_remaining_seconds`, and `check_in_progress: false`.
 
 After soft start, inspect the diagnosis and individual `checks`. Compare
 `network.interface.wan status` and route information with the monitor's

@@ -1,6 +1,7 @@
 #include "monitor.hpp"
 #include "diagnosis.hpp"
 #include "neighbor.hpp"
+#include "config_bootstrap.hpp"
 #include <fstream>
 #include <unistd.h>
 #include "ubus.hpp"
@@ -23,6 +24,62 @@ std::unique_ptr<ubus> bus;
 namespace {
 long long number(const std::string& s,long long d) { try { size_t n=0; auto v=std::stoll(s,&n); return n==s.size()?v:d; } catch(...) { return d; } }
 std::string option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& d) { try { if(p.contains(type) && p[type].contains(name) && p[type][name].contains(key)) return p[type][name][key].to_string(); } catch(...) {} return d; }
+std::string list_option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& d) {
+	try {
+		if(!p.contains(type) || !p[type].contains(name) || !p[type][name].contains(key)) return d;
+		auto& values=p[type][name][key];
+		if(values.type()!=UCI::TYPE::ARRAY) return values.to_string();
+		std::string result;
+		for(const auto& value:values) {
+			if(!result.empty()) result+=' ';
+			result+=value.to_string();
+		}
+		return result.empty()?d:result;
+	} catch(...) { return d; }
+}
+const std::string& fallback_config() {
+	static const std::string value=
+		"config monitor 'main'\n"
+		"\toption enabled '0'\n"
+		"\toption interface 'wan'\n"
+		"\toption startup_grace '120'\n"
+		"\toption interval '10'\n"
+		"\toption failure_threshold '3'\n"
+		"\toption recovery_threshold '2'\n"
+		"\toption timeout '2'\n"
+		"\tlist ping_targets '1.1.1.1'\n"
+		"\tlist ping_targets '8.8.8.8'\n"
+		"\toption dns_name 'example.com'\n"
+		"\toption local_dns_server '127.0.0.1'\n"
+		"\tlist dns_servers '1.1.1.1'\n"
+		"\tlist dns_servers '8.8.8.8'\n\n"
+		"config recovery 'policy'\n"
+		"\toption action 'none'\n"
+		"\toption minimum_outage '120'\n"
+		"\toption max_attempts '1'\n"
+		"\toption cooldown '1800'\n"
+		"\toption verification_timeout '180'\n"
+		"\toption on_dns_failure '0'\n\n"
+		"config history 'limits'\n"
+		"\toption max_events '100'\n\n"
+		"config alert 'local'\n"
+		"\toption pcspeaker '0'\n";
+	return value;
+}
+bool ensure_config_file() {
+	std::string contents=fallback_config();
+	std::ifstream example("/usr/share/wanguard/wanguard.config.example");
+	if(example) contents.assign(std::istreambuf_iterator<char>(example),{});
+	int error=0;
+	auto result=create_config_if_missing("/etc/config/wanguard",contents,error);
+	if(result==ConfigBootstrapResult::created)
+		logger::warning["wanguard"] << "Created disabled example configuration at /etc/config/wanguard; enable monitoring after reviewing it." << std::endl;
+	else if(result==ConfigBootstrapResult::failed) {
+		logger::error["wanguard"] << "Cannot create /etc/config/wanguard: " << std::strerror(error) << "; monitoring remains disabled." << std::endl;
+		return false;
+	}
+	return true;
+}
 bool valid_reason(const std::string& reason) {
 	if(reason.size()>160) return false;
 	for(unsigned char c:reason) if(c<0x20 || c==0x7f) return false;
@@ -59,6 +116,15 @@ void Monitor::reload() {
     bool was_enabled=cfg.enabled;
     bool initial_load=!configuration_initialized;
     ++config_generation;
+    if(!ensure_config_file()) {
+		cfg.enabled=false;
+		configuration_initialized=true;
+		diagnosis="disabled"; diagnosis_reason="Monitoring is disabled because its UCI configuration file could not be created.";
+		diagnosis_confidence="confirmed"; diagnosis_conclusive=true;
+		if(!paused) coverage.transition(CoverageState::configuration_disabled,std::chrono::steady_clock::now());
+		if(was_enabled) event("monitor_configuration_disabled","UCI configuration file is unavailable; monitoring remains disabled.");
+		return;
+	}
     try {
         UCI::PACKAGE p("wanguard");
         cfg.wan=option(p,"monitor","main","interface",cfg.wan);
@@ -78,9 +144,9 @@ void Monitor::reload() {
         cfg.cooldown=std::clamp((int)number(option(p,"recovery","policy","cooldown","1800"),1800),60,86400);
         cfg.verify_timeout=std::clamp((int)number(option(p,"recovery","policy","verification_timeout","180"),180),30,900);
         cfg.dns_name=option(p,"monitor","main","dns_name",cfg.dns_name);
-        cfg.ping_targets=option(p,"monitor","main","ping_targets",cfg.ping_targets);
+        cfg.ping_targets=list_option(p,"monitor","main","ping_targets",cfg.ping_targets);
         cfg.local_dns_server=option(p,"monitor","main","local_dns_server",cfg.local_dns_server);
-        cfg.dns_servers=option(p,"monitor","main","dns_servers",cfg.dns_servers);
+        cfg.dns_servers=list_option(p,"monitor","main","dns_servers",cfg.dns_servers);
         cfg.recover_dns=option(p,"recovery","policy","on_dns_failure","0")=="1";
         if(!first_check_completed) next_check=started+std::chrono::seconds(cfg.startup_grace);
 		if(initial_load) {
@@ -455,7 +521,7 @@ JSON Monitor::status() const {
     JSON j; j["state"]=diagnosis; j["reason"]=diagnosis_reason; j["outage"]=outage; j["checks"]=checks;
     j["confidence"]=diagnosis_confidence; j["conclusive"]=diagnosis_conclusive;
     auto now=std::chrono::steady_clock::now();
-	int grace_remaining=startup_grace_remaining_seconds(started,now,cfg.startup_grace);
+	int grace_remaining=cfg.enabled?startup_grace_remaining_seconds(started,now,cfg.startup_grace):0;
     j["started_at"]=(long long)wall_started;
     j["startup_grace_seconds"]=cfg.startup_grace;
 	j["startup_grace_remaining_seconds"]=grace_remaining;

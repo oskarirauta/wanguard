@@ -148,9 +148,11 @@ keeps the uloop responsive during probe timeouts.
 
 ## Initial UCI policy
 
-`monitor`: enabled, WAN logical interface (`wan` default), soft-start grace,
-interval, failure and recovery thresholds, probe timeout, ping targets, DNS
-name, local DNS server, and external DNS targets.
+`monitor`: enabled (the shipped sample is disabled), WAN logical interface
+(`wan` default), soft-start grace, interval, failure and recovery thresholds,
+probe timeout, list-valued ping targets, DNS name, local DNS server, and
+list-valued external DNS targets. If `/etc/config/wanguard` is missing, the
+daemon writes a disabled sample and does not start probes.
 `recovery`: action (`none` default, `ifdown_ifup`, `reboot`), minimum outage,
 maximum attempts, cooldown, verification timeout, and whether DNS-only failures
 may trigger recovery.

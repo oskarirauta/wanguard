@@ -18,14 +18,17 @@ indefinite or time limited and records its reason and end mode. Coverage totals
 separate measured connectivity, confirmed downtime, DNS degradation, unknown
 time, soft start, configured disablement, and planned pauses.
 
-Recovery defaults to **monitor only** (`action 'none'`). Users can explicitly
+The shipped monitor configuration is disabled until reviewed and enabled.
+If `/etc/config/wanguard` is missing, the daemon creates a disabled example
+configuration and remains idle. Recovery defaults to **monitor only**
+(`action 'none'`). Users can explicitly
 choose a WAN restart or router reboot and configure outage thresholds, attempt
 limits, and cooldowns. The optional PC speaker alert is disabled by default.
 
 ## Status
 
 This is an early implementation. It currently provides the daemon, UCI
-defaults, a read-only status/history ubus API, a LuCI settings/status view,
+defaults, a status/history and operational-control ubus API, a LuCI settings/status view,
 bounded in-memory event history, transition logging, link traffic rates, and
 bounded recovery policy. Validate the target-specific ubus methods,
 speaker behavior, and LuCI presentation on the intended OpenWrt release before
