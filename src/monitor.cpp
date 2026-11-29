@@ -1,4 +1,5 @@
 #include "monitor.hpp"
+#include "diagnosis.hpp"
 #include <fstream>
 #include <sstream>
 #include <cstdlib>
@@ -21,9 +22,14 @@ namespace {
 std::string shell_quote(const std::string& s) { std::string o="'"; for(char c:s) { if(c=='\'') o += "'\\''"; else o += c; } return o+"'"; }
 long long number(const std::string& s,long long d) { try { size_t n=0; auto v=std::stoll(s,&n); return n==s.size()?v:d; } catch(...) { return d; } }
 std::string option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& d) { try { if(p.contains(type) && p[type].contains(name) && p[type][name].contains(key)) return p[type][name][key].to_string(); } catch(...) {} return d; }
+uint64_t counter(const std::string& device, const char* name) {
+	if(device.empty() || device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")!=std::string::npos) return 0;
+	std::ifstream f("/sys/class/net/"+device+"/statistics/"+name);
+	uint64_t value=0; f>>value; return value;
+}
 }
 
-Monitor::Monitor(): started(std::chrono::steady_clock::now()), last_recovery(started-std::chrono::hours(24)) { reload(); }
+Monitor::Monitor(): started(std::chrono::steady_clock::now()), last_recovery(started-std::chrono::hours(24)), previous_metrics(started), last_heartbeat(started) { reload(); }
 void Monitor::reload() {
     bool was_enabled=cfg.enabled;
     try {
@@ -103,8 +109,21 @@ void Monitor::tick() {
         dns=(std::system(("timeout 4 nslookup "+shell_quote(cfg.dns_name)+" >/dev/null 2>&1").c_str())==0);
     s["physical_carrier"]=carrier; s["l3_device"]=device; s["gateway"]=gateway; s["gateway_reachable"]=gateway_reachable;
     s["has_default_route"]=has_route; s["upstream_reachable"]=upstream; s["dns_resolves"]=dns;
-    diagnosis=!carrier?"physical_link_down":!link?"interface_down":!address?"no_ipv4":!has_route?"no_default_route":!gateway_reachable?"gateway_unreachable":!upstream?"upstream_unreachable":!dns?"dns_failure":"healthy";
+    diagnosis=classify_wan(carrier,link,address,has_route,gateway_reachable,upstream,dns);
+    auto metric_now=std::chrono::steady_clock::now();
+    uint64_t rx=counter(device,"rx_bytes"), tx=counter(device,"tx_bytes");
+    double elapsed=std::chrono::duration<double>(metric_now-previous_metrics).count();
+    if(have_previous_counters && elapsed>0 && rx>=previous_rx_bytes && tx>=previous_tx_bytes) {
+        rx_bps=(long long)((rx-previous_rx_bytes)*8.0/elapsed);
+        tx_bps=(long long)((tx-previous_tx_bytes)*8.0/elapsed);
+    }
+    previous_rx_bytes=rx; previous_tx_bytes=tx; previous_metrics=metric_now; have_previous_counters=true;
+    s["rx_bps"]=rx_bps; s["tx_bps"]=tx_bps;
     bool bad=diagnosis!="healthy"; checks=s;
+    if(diagnosis!=previous_diagnosis) {
+        event(previous_diagnosis=="starting"?"monitor_started":"diagnosis_changed",previous_diagnosis+" -> "+diagnosis);
+        previous_diagnosis=diagnosis;
+    }
     if(bad) { ++failures; successes=0; if(!outage && failures>=cfg.fail_count) { outage=true; ++outages; outage_started=std::chrono::steady_clock::now(); event("outage_started",diagnosis); sound(true); syslog::critical["wanguard"] << "WAN outage: " << diagnosis << std::endl; } }
     else { ++successes; failures=0; if(outage && successes>=cfg.recover_count) { outage=false; ++recoveries; sound(false); event("outage_recovered",diagnosis); } }
     if(outage && cfg.recovery!="none" && recovery_attempts<cfg.max_attempts) {
@@ -116,12 +135,20 @@ void Monitor::tick() {
             catch(...) { event("recovery_failed",cfg.recovery); syslog::error["wanguard"] << "Recovery action failed" << std::endl; }
         }
     }
+    auto now=std::chrono::steady_clock::now();
+    auto report_period=outage?std::chrono::seconds(300):std::chrono::seconds(900);
+    if(now-last_heartbeat>=report_period) {
+        long long duration=outage?std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count():0;
+        event(outage?"outage_ongoing":"heartbeat",outage?"duration_seconds="+std::to_string(duration):"monitor healthy");
+        last_heartbeat=now;
+    }
 }
 JSON Monitor::status() const {
     JSON j; j["state"]=diagnosis; j["outage"]=outage; j["checks"]=checks;
     j["uptime_seconds"]=(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-started).count();
     j["outage_seconds"]=outage?(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-outage_started).count():0;
     j["interface"]=cfg.wan; j["recovery_action"]=cfg.recovery;
+    j["rx_bps"]=checks["rx_bps"]; j["tx_bps"]=checks["tx_bps"];
     j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_attempts; return j;
 }
 JSON Monitor::history() const { std::vector<JSON> a; for(const auto& e:events) a.push_back(e); return JSON(a); }

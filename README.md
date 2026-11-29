@@ -13,9 +13,10 @@ limits, and cooldowns. The optional PC speaker alert is disabled by default.
 
 ## Status
 
-This is an early implementation. It currently provides the daemon skeleton,
-UCI defaults, a read-only status/history ubus API, a LuCI settings/status view,
-and basic bounded recovery policy. Validate the target-specific ubus methods,
+This is an early implementation. It currently provides the daemon, UCI
+defaults, a read-only status/history ubus API, a LuCI settings/status view,
+bounded in-memory event history, transition logging, link traffic rates, and
+bounded recovery policy. Validate the target-specific ubus methods,
 speaker behavior, and LuCI presentation on the intended OpenWrt release before
 enabling automatic recovery on a live router.
 
@@ -34,6 +35,8 @@ The standalone build needs OpenWrt development headers/libraries for `libubus`,
 `libubox`, and `blobmsg_json`. The files under `package/` and `luci/` are OpenWrt
 package recipes; register those recipe directories in an OpenWrt build tree and
 build `wanguard` and `luci-app-wanguard` through its package menu.
+
+Run the standalone diagnosis tests with `make test`; `make` builds the daemon.
 
 ## Configuration and API
 

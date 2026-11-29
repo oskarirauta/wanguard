@@ -70,3 +70,4 @@ Testing/
 
 # Local build products
 /wanguardd
+/objs/

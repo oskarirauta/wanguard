@@ -25,6 +25,12 @@ $(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp
 wanguardd: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $(SIGNAL_OBJS) $(UCI_OBJS) $(COMMON_OBJS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(LIBS) -o $@
 
+$(OBJS_DIR)/diagnosis-test: tests/diagnosis.cpp src/diagnosis.hpp
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
+
+test: $(OBJS_DIR)/diagnosis-test
+	$<
+
 clean:
 	rm -rf $(OBJS_DIR) wanguardd
-.PHONY: all clean
+.PHONY: all clean test

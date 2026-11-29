@@ -2,6 +2,7 @@
 #include <deque>
 #include <string>
 #include <chrono>
+#include <cstdint>
 #include "json.hpp"
 
 class Monitor {
@@ -27,6 +28,12 @@ private:
     bool outage = false;
     int failures = 0, successes = 0, recoveries = 0, outages = 0;
     int recovery_attempts = 0;
+    std::string previous_diagnosis = "starting";
+    uint64_t previous_rx_bytes = 0, previous_tx_bytes = 0;
+    bool have_previous_counters = false;
+    std::chrono::steady_clock::time_point previous_metrics;
+    std::chrono::steady_clock::time_point last_heartbeat;
+    long long rx_bps = 0, tx_bps = 0;
     std::chrono::steady_clock::time_point started, outage_started, last_recovery;
     void event(const std::string& type, const std::string& detail);
     bool probe(const std::string& target, const std::string& device) const;
