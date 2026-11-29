@@ -17,9 +17,9 @@ static DiagnosisFacts healthy_base() {
 	DiagnosisFacts f;
 	f.interface_up=true; f.has_ipv4=true; f.has_default_route=true;
 	f.gateway_configured=true; f.gateway_probe_available=true; f.gateway_ping=true;
-	f.upstream_probe_available=true; f.upstream_ping=true;
+	f.upstream_probe_available=true; f.upstream_probe_set_complete=true; f.upstream_ping=true;
 	f.local_dns_available=true; f.local_dns=true;
-	f.external_dns_available=true; f.external_dns=true;
+	f.external_dns_available=true; f.external_dns_set_complete=true; f.external_dns=true;
 	return f;
 }
 
@@ -27,10 +27,12 @@ int main() {
 	DiagnosisFacts no_probe=healthy_base();
 	no_probe.upstream_probe_available=false; no_probe.upstream_ping=false;
 	no_probe.external_dns_available=false; no_probe.external_dns=false;
+	no_probe.external_dns_set_complete=false;
 	no_probe.gateway_probe_available=false; no_probe.gateway_ping=false;
 	DiagnosisFacts gateway_only=healthy_base();
 	 gateway_only.upstream_probe_available=false; gateway_only.upstream_ping=false;
 	 gateway_only.external_dns_available=false; gateway_only.external_dns=false;
+	gateway_only.external_dns_set_complete=false;
 	DiagnosisFacts gateway_only_failed=gateway_only; gateway_only_failed.gateway_ping=false;
 	DiagnosisFacts icmp_unconfirmed=healthy_base();
 	icmp_unconfirmed.upstream_ping=false; icmp_unconfirmed.external_dns_available=false; icmp_unconfirmed.external_dns=false;
@@ -51,6 +53,10 @@ int main() {
 	DiagnosisFacts icmp_blocked=healthy_base(); icmp_blocked.upstream_ping=false;
 	DiagnosisFacts gateway_icmp_blocked=healthy_base(); gateway_icmp_blocked.gateway_ping=false;
 	DiagnosisFacts local_dns_unavailable=healthy_base(); local_dns_unavailable.local_dns_available=false;
+	DiagnosisFacts upstream_incomplete=upstream_fail; upstream_incomplete.upstream_probe_set_complete=false;
+	DiagnosisFacts dns_incomplete=upstream_fail; dns_incomplete.upstream_probe_set_complete=true; dns_incomplete.external_dns_set_complete=false;
+	DiagnosisFacts partial_dns=healthy_base(); partial_dns.external_dns_set_complete=false; partial_dns.external_dns=false;
+	DiagnosisFacts partial_upstream_working=healthy_base(); partial_upstream_working.upstream_probe_set_complete=false;
 
 	std::vector<Scenario> scenarios={
 		{ "physical carrier down", []{ auto f=healthy_base(); f.carrier_known=true; f.carrier=false; return f; }(), "physical_link_down", true, false, "confirmed" },
@@ -65,9 +71,15 @@ int main() {
 		{ "ICMP and external DNS fail, gateway not measured", upstream_fail, "upstream_unreachable", true, false, "confirmed" },
 		{ "ICMP and external DNS fail, gateway responds", [&]{ auto f=upstream_fail; f.gateway_ping=true; f.gateway_probe_available=true; return f; }(), "upstream_unreachable", true, false, "confirmed" },
 		{ "ICMP and external DNS fail, measured gateway fails", gateway_fail, "gateway_unreachable", true, false, "confirmed" },
+		{ "one ICMP target unavailable, all other probes fail", upstream_incomplete, "connectivity_unconfirmed", false, false, "inconclusive" },
+		{ "one external DNS target unavailable, all other probes fail", dns_incomplete, "connectivity_unconfirmed", false, false, "inconclusive" },
 		{ "DNS fails but ICMP is unavailable", all_fail_no_icmp, "connectivity_unconfirmed", false, false, "inconclusive" },
 		{ "ICMP fails but DNS probe is unavailable", icmp_unconfirmed, "icmp_unconfirmed", false, false, "inconclusive" },
 		{ "DNS fails while ICMP works", []{ auto f=healthy_base(); f.external_dns=false; return f; }(), "external_dns_failure", false, true, "confirmed" },
+		{ "DNS probe set incomplete while ICMP works", partial_dns, "external_dns_incomplete", false, false, "partial" },
+		{ "one upstream fails, another is unavailable, and DNS fails", []{ auto f=healthy_base(); f.upstream_ping=false; f.upstream_probe_set_complete=false; f.external_dns=false; return f; }(), "connectivity_unconfirmed", false, false, "inconclusive" },
+		{ "one upstream fails, another is unavailable, and DNS is unavailable", []{ auto f=healthy_base(); f.upstream_ping=false; f.upstream_probe_set_complete=false; f.external_dns=false; f.external_dns_available=false; return f; }(), "connectivity_unconfirmed", false, false, "inconclusive" },
+		{ "one upstream target unavailable while another and DNS work", partial_upstream_working, "upstream_icmp_partial", false, false, "partial" },
 		{ "local DNS fails while external DNS works", local_dns_fail, "local_dns_failure", false, true, "confirmed" },
 		{ "local DNS test unavailable", local_dns_unavailable, "local_dns_probe_unavailable", false, false, "partial" },
 		{ "upstream ICMP unanswered while DNS works", icmp_blocked, "upstream_icmp_unresponsive", false, false, "confirmed" },

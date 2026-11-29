@@ -100,6 +100,12 @@ public:
 		return RecoveryResult::inconclusive;
 	}
 
+	bool cancel_verification() {
+		if(current!=RecoveryPhase::verifying) return false;
+		current=RecoveryPhase::idle;
+		return true;
+	}
+
 private:
 	RecoveryPhase current = RecoveryPhase::idle;
 	int attempt_count = 0;

@@ -13,10 +13,12 @@ struct DiagnosisFacts {
 	bool gateway_probe_available = false;
 	bool upstream_ping = false;
 	bool upstream_probe_available = false;
+	bool upstream_probe_set_complete = false;
 	bool local_dns = false;
 	bool local_dns_available = false;
 	bool external_dns = false;
 	bool external_dns_available = false;
+	bool external_dns_set_complete = false;
 };
 
 struct Diagnosis {
@@ -48,13 +50,18 @@ inline Diagnosis classify_wan(const DiagnosisFacts& f) {
 	}
 
 	if (f.external_dns_available && !f.external_dns) {
+		if (f.upstream_ping) {
+			if(!f.external_dns_set_complete)
+				return { "external_dns_incomplete", "Upstream ICMP works, but at least one configured external DNS server failed while another DNS probe was unavailable.", false, false, true, "partial" };
+			return { "external_dns_failure", "Upstream ICMP works, but direct DNS queries to all configured external resolvers failed.", false, true };
+		}
 		if (f.upstream_probe_available && !f.upstream_ping) {
+			if(!f.upstream_probe_set_complete || !f.external_dns_set_complete)
+				return { "connectivity_unconfirmed", "Available upstream ICMP and DNS probes failed, but at least one configured probe was unavailable; a complete connectivity outage cannot be confirmed.", false, false, false, "inconclusive" };
 			if (f.gateway_configured && f.gateway_probe_available && !f.gateway_ping)
 				return { "gateway_unreachable", "The gateway, all configured upstream ICMP targets, and all external DNS servers failed to respond.", true, false };
 			return { "upstream_unreachable", "All configured upstream ICMP targets and external DNS servers failed to respond.", true, false };
 		}
-		if (f.upstream_ping)
-			return { "external_dns_failure", "Upstream ICMP works, but direct DNS queries to all configured external resolvers failed.", false, true };
 		return { "connectivity_unconfirmed", "All configured external DNS servers failed, but upstream ICMP was unavailable; a complete connectivity outage cannot be confirmed.", false, false, false, "inconclusive" };
 	}
 
@@ -62,14 +69,22 @@ inline Diagnosis classify_wan(const DiagnosisFacts& f) {
 		return { "local_dns_failure", "External DNS works, but the configured local resolver failed to resolve the test name.", false, true };
 	if (f.external_dns && !f.local_dns_available)
 		return { "local_dns_probe_unavailable", "External DNS works, but the configured local DNS probe could not run.", false, false, true, "partial" };
+	if (f.external_dns && !f.external_dns_set_complete)
+		return { "external_dns_partial", "At least one external DNS server worked, but another configured resolver probe was unavailable.", false, false, true, "partial" };
 	if (f.upstream_ping && !f.external_dns_available)
 		return { "external_dns_probe_unavailable", "Upstream ICMP works, but direct external DNS probes could not run.", false, false, true, "partial" };
+	if (!f.upstream_ping && f.upstream_probe_available && !f.external_dns_available && !f.upstream_probe_set_complete)
+		return { "connectivity_unconfirmed", "Available upstream ICMP probes failed while another configured target and external DNS probes were unavailable; a complete connectivity outage cannot be confirmed.", false, false, false, "inconclusive" };
 	if (!f.upstream_ping && f.upstream_probe_available && !f.external_dns_available)
 		return { "icmp_unconfirmed", "All upstream ICMP targets failed, but external DNS probes were unavailable to confirm an internet outage.", false, false, false, "inconclusive" };
 	if (!f.upstream_probe_available && f.external_dns)
 		return { "icmp_probe_unavailable", "External DNS works, but upstream ICMP probes could not run.", false, false, true, "partial" };
+	if (f.external_dns && f.upstream_probe_available && !f.upstream_probe_set_complete)
+		return { "upstream_icmp_partial", "External DNS works, but at least one configured upstream ICMP probe was unavailable.", false, false, true, "partial" };
 	if (f.external_dns && f.upstream_probe_available && !f.upstream_ping)
 		return { "upstream_icmp_unresponsive", "DNS works, but none of the configured upstream ICMP targets answered. Filtering, loss, or target-specific behavior may explain the result.", false, false };
+	if (f.external_dns && f.upstream_ping && !f.upstream_probe_set_complete)
+		return { "upstream_icmp_partial", "An upstream ICMP target answered, but at least one other configured target probe was unavailable.", false, false, true, "partial" };
 	if (f.external_dns && f.gateway_configured && f.gateway_probe_available && !f.gateway_ping)
 		return { "gateway_icmp_unresponsive", "Upstream probes and DNS work, but the gateway did not answer ICMP. This alone does not establish a gateway fault.", false, false };
 	if (f.external_dns)

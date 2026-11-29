@@ -7,6 +7,8 @@
 
 var callStatus = rpc.declare({ object: 'wanguard', method: 'status', expect: {} });
 var callHistory = rpc.declare({ object: 'wanguard', method: 'history', expect: {} });
+var callPause = rpc.declare({ object: 'wanguard', method: 'pause', params: ['duration', 'reason'], expect: {} });
+var callResume = rpc.declare({ object: 'wanguard', method: 'resume', params: ['reason'], expect: {} });
 
 function statusPanel(status) {
 	var confidence = status.confidence || 'inconclusive';
@@ -16,10 +18,11 @@ function statusPanel(status) {
 	var startedAt = status.started_at ? new Date(status.started_at * 1000).toLocaleString() : _('Unknown');
 	var facts = status.checks || {};
 	var periodicity = status.periodicity || {};
+	var coverage = status.coverage || {};
 	var periodicityText = periodicity.status === 'regular_spacing_observed' ? _('Regular outage spacing observed; this does not identify a cause') :
 		periodicity.status === 'no_regular_spacing_observed' ? _('No regular outage spacing detected') : _('Not enough confirmed connectivity losses to assess spacing');
 	var evidence = E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(facts, null, 2));
-	return E('div', { 'class': 'cbi-section' }, [
+	var children = [
 		E('h3', {}, _('Current diagnosis')),
 		E('p', {}, [E('strong', {}, _('Daemon started: ')), startedAt]),
 		E('p', {}, [E('strong', {}, _('Soft start: ')), status.startup_grace_active ? _('Active, %d seconds remaining').format(status.startup_grace_remaining_seconds) : _('Complete')]),
@@ -27,6 +30,7 @@ function statusPanel(status) {
 		E('p', {}, [E('strong', {}, _('Confidence: ')), confidenceText]),
 		E('p', {}, status.reason || _('Waiting for the first check')),
 		E('p', {}, [E('strong', {}, _('Confirmed outage: ')), status.outage ? _('Yes') : _('No')]),
+		E('p', {}, [E('strong', {}, _('Monitoring: ')), status.paused ? _('Paused') : status.monitor_enabled ? _('Enabled') : _('Disabled in configuration')]),
 		E('p', {}, [E('strong', {}, _('Connectivity lifecycle: ')), status.connectivity_state || 'acquiring']),
 		E('p', {}, [E('strong', {}, _('Session transitions: ')), _('Initial failures'), ': ' + (status.initial_connectivity_failures || 0) + ', ', _('Established'), ': ' + (status.connectivity_establishments || 0) + ', ', _('Later losses'), ': ' + (status.connectivity_losses || 0) + ', ', _('Restorations'), ': ' + (status.connectivity_restorations || 0)]),
 		E('h4', {}, _('Observed evidence')),
@@ -34,8 +38,13 @@ function statusPanel(status) {
 		E('h4', {}, _('Outage timing pattern')),
 		E('p', {}, periodicityText),
 		E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(periodicity, null, 2)),
+		E('h4', {}, _('Session coverage')),
+		E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(coverage, null, 2)),
 		E('p', {}, [E('strong', {}, _('Recovery phase: ')), status.recovery_phase || 'idle'])
-	]);
+	];
+	if (status.paused)
+		children.splice(7, 0, E('p', {}, [E('strong', {}, _('Pause: ')), status.pause_reason || _('No reason supplied'), ' — ', status.pause_duration_seconds ? _('automatic resume in %d seconds').format(status.pause_remaining_seconds || 0) : _('until manually resumed')]));
+	return E('div', { 'class': 'cbi-section' }, children);
 }
 
 return view.extend({
@@ -51,9 +60,22 @@ return view.extend({
 		[['minimum_outage',_('Minimum outage before action'),30,86400],['max_attempts',_('Maximum attempts per process session'),0,10],['cooldown',_('Cooldown between actions'),60,86400],['verification_timeout',_('Recovery verification timeout (seconds)'),30,900]].forEach(function(x){var o=r.option(form.Value,x[0],x[1]);o.datatype='range('+x[2]+','+x[3]+')';});
 		var al=m.section(form.TypedSection,'alert',_('Local alert')); al.anonymous=true; al.option(form.Flag,'pcspeaker',_('Use PC speaker when WAN outage is confirmed'));
 		var current=statusPanel(data[1]);
+		var pauseDuration=E('input',{'type':'number','min':'0','max':'604800','value':'0','class':'cbi-input-text'});
+		var pauseReason=E('input',{'type':'text','maxlength':'160','value':'Planned maintenance','class':'cbi-input-text'});
+		var pauseMessage=E('span',{},'');
+		var pauseButton=E('button',{'class':'cbi-button cbi-button-action','type':'button','click':function(){
+			var duration=parseInt(pauseDuration.value,10); if(!Number.isFinite(duration)||duration<0||duration>604800){pauseMessage.textContent=_('Duration must be between 0 and 604800 seconds');return;}
+			callPause(duration,pauseReason.value).then(function(r){pauseMessage.textContent=r&&r.ok?_('Monitoring paused'):r.error||_('Unable to pause monitoring');});
+		}},_('Pause monitoring'));
+		var resumeButton=E('button',{'class':'cbi-button cbi-button-positive','type':'button','click':function(){
+			callResume('Resumed from LuCI').then(function(r){pauseMessage.textContent=r&&r.ok?_('Monitoring resumed'):r.error||_('Unable to resume monitoring');});
+		}},_('Resume monitoring'));
+		var pauseControls=E('div',{'class':'cbi-section'},[E('h3',{},_('Operational pause')),E('p',{},[_('Pause duration in seconds'),': ',pauseDuration,' ',_('0 means until manually resumed')]),E('p',{},[_('Reason'),': ',pauseReason]),pauseButton,resumeButton,' ',pauseMessage]);
+		function updatePauseControls(status){pauseButton.style.display=status.paused?'none':'';resumeButton.style.display=status.paused?'':'none';pauseDuration.disabled=!!status.paused;pauseReason.disabled=!!status.paused;}
+		updatePauseControls(data[1]);
 		var history=E('div',{'class':'cbi-section'},[E('h3',{},_('Recent events')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},JSON.stringify(data[2].events||[],null,2))]);
-		var box=E('div',{},[current,history]);
-		poll.add(function(){return Promise.all([callStatus(),callHistory()]).then(function(v){box.replaceChild(statusPanel(v[0]),current);current=box.firstChild;history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);});});
+		var box=E('div',{},[current,pauseControls,history]);
+		poll.add(function(){return Promise.all([callStatus(),callHistory()]).then(function(v){box.replaceChild(statusPanel(v[0]),current);current=box.firstChild;updatePauseControls(v[0]);history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);});});
 		return Promise.all([m.render(),box]).then(function(v){return E('div',{},[v[0],v[1]]);});
 	}
 });

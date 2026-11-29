@@ -13,6 +13,10 @@ The daemon records its start time and uses a configurable 120-second soft-start
 period by default; it makes no WAN status requests or probes during that period.
 It also summarizes the timing of repeated confirmed connectivity losses without
 inferring their cause.
+An operational pause is separate from the UCI enabled setting; it can be
+indefinite or time limited and records its reason and end mode. Coverage totals
+separate measured connectivity, confirmed downtime, DNS degradation, unknown
+time, soft start, configured disablement, and planned pauses.
 
 Recovery defaults to **monitor only** (`action 'none'`). Users can explicitly
 choose a WAN restart or router reboot and configure outage thresholds, attempt
@@ -64,6 +68,10 @@ actions are `none`, `ifdown_ifup`, and `reboot`. The daemon exposes:
 ubus call wanguard status
 ubus call wanguard history
 ubus call wanguard reload
+ubus call wanguard pause '{"duration":300,"reason":"WAN maintenance"}'
+ubus call wanguard resume '{"reason":"maintenance complete"}'
 ```
+
+Use a duration of `0` for a pause that continues until `resume` is called.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the component and diagnosis model.

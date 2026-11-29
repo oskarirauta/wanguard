@@ -12,6 +12,15 @@ action disabled.
   status or sending probes. This lets OpenWrt establish the link without
   Wanguard probe or recovery traffic competing during boot. Set the UCI value
   to zero to disable the delay.
+- The soft-start timer and coverage accounting use `steady_clock`; wall-clock
+  changes do not affect the grace period. Status and ubus remain available
+  during soft start, and connectivity counters do not advance.
+- UCI `monitor.enabled` controls whether the monitor is configured to run.
+  The ubus `pause`/`resume` operations are a separate temporary operational
+  state. Pause accepts an optional duration (zero means indefinite) and a
+  reason; a timed pause resumes automatically. It invalidates in-flight probe
+  generations, suspends connectivity streaks, and performs no measurements.
+  A pause is neither uptime nor downtime.
 - netifd/ubus supplies the configured logical WAN interface state. Probe targets
   are user-configurable; no gateway or interface address is compiled in.
 - A diagnosis combines netifd link/protocol state, lease/address/default route, gateway reachability,
@@ -28,7 +37,8 @@ action disabled.
   at most the configured action, then verify. The default action is `none`.
   Network-interface restart and device reboot require explicit configuration.
   Restart always proceeds through `down`, a short wait, and `up`, even if
-  monitoring is disabled or service appears to return during the restart. A
+  monitoring is disabled or paused, or service appears to return during the
+  restart. A daemon shutdown also waits until the interface is back up. A
   conclusive failed verification returns the state machine to idle for a
   cooldown-governed retry; inconclusive verification waits up to the configured
   timeout and never triggers a retry by itself.
@@ -48,6 +58,13 @@ meaningful events. Routine successful probes are not persisted. `logger_cpp`
 handles operational messages; syslog is reserved for severe transitions and
 failed recovery. Diagnostic snapshots are opt-in and only taken on confirmed
 outage/recovery transitions.
+
+Status and the final session summary report monotonic coverage separately for
+soft start, configuration-disabled time, planned pause, available connectivity,
+DNS degradation, confirmed downtime, and unknown/inconclusive time. Unmeasured
+intervals are excluded from both availability and downtime totals. Pause start
+and end events include timestamps, reason, duration, and whether the end was
+manual or automatic. Events remain bounded in memory.
 
 ## Diagnosis evidence and decisions
 
@@ -91,6 +108,7 @@ outage or recovery.
 | Upstream ICMP and every external DNS server were available and failed | `gateway_unreachable` only when gateway ICMP also ran and failed; otherwise `upstream_unreachable` | Yes | Confirmed |
 | Upstream ICMP unavailable or fails while external DNS works | `icmp_probe_unavailable`, `icmp_unconfirmed`, or `upstream_icmp_unresponsive` according to availability | No | Partial or inconclusive |
 | Upstream ICMP works while all external DNS servers fail | `external_dns_failure` | No; DNS degradation | Confirmed |
+| A configured probe fails while another is unavailable, with no independent path succeeding | `connectivity_unconfirmed` | No | Inconclusive |
 | External DNS works while local DNS fails | `local_dns_failure` | No; local DNS degradation | Confirmed |
 | External DNS works while local DNS probe cannot run | `local_dns_probe_unavailable` | No | Partial |
 | Gateway ICMP fails while upstream ICMP and DNS work | `gateway_icmp_unresponsive` | No | Confirmed |
@@ -100,6 +118,12 @@ The `status` ubus response exposes `confidence`, `conclusive`, and the raw
 and confidence separately from its evidence so an unavailable probe cannot be
 mistaken for a failed probe. It also exposes the session connectivity lifecycle
 state and transition counters.
+
+Operational control methods are `ubus call wanguard pause
+'{"duration":300,"reason":"WAN maintenance"}'` and
+`ubus call wanguard resume '{"reason":"maintenance complete"}'`. Set duration
+to zero for manual resume. Signal handlers only set a flag; the event loop
+finishes an in-progress interface down/up sequence before recording shutdown.
 
 ### Outage spacing summary
 

@@ -55,4 +55,11 @@ int main() {
 	timeout.begin("ifdown_ifup"); timeout.down_complete(true); timeout.begin_up(); timeout.up_complete(true);
 	assert(timeout.verification_timeout()==RecoveryResult::inconclusive);
 	assert(timeout.phase()==RecoveryPhase::idle);
+
+	RecoveryMachine paused;
+	paused.begin("ifdown_ifup"); paused.down_complete(true); paused.begin_up(); paused.up_complete(true);
+	assert(paused.phase()==RecoveryPhase::verifying);
+	assert(paused.cancel_verification());
+	assert(paused.phase()==RecoveryPhase::idle);
+	assert(!paused.cancel_verification());
 }

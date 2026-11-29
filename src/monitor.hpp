@@ -12,6 +12,7 @@
 #include "lifecycle.hpp"
 #include "startup.hpp"
 #include "periodicity.hpp"
+#include "coverage.hpp"
 
 class Monitor {
 public:
@@ -21,6 +22,10 @@ public:
     JSON history() const;
     void reload();
     int interval() const;
+    bool pause(const std::string& reason,int duration_seconds,std::string& error);
+    bool resume(const std::string& reason,std::string& error);
+    void shutdown(const std::string& reason);
+    bool shutdown_ready() const;
 private:
     struct Config {
         std::string wan = "wan";
@@ -42,6 +47,13 @@ private:
     void apply(const ProbeSnapshot& result);
     std::chrono::steady_clock::time_point started, outage_started, last_recovery;
     std::time_t wall_started = 0;
+    bool paused = false, shutdown_recorded = false;
+    std::string pause_reason;
+    std::chrono::steady_clock::time_point pause_started, pause_deadline;
+    std::time_t pause_wall_started = 0;
+    int pause_duration_seconds = 0;
+    CoverageTracker coverage;
+    bool configuration_initialized = false;
     std::deque<JSON> events;
     std::deque<int64_t> connectivity_loss_times_ms;
     JSON checks;
@@ -72,5 +84,7 @@ private:
     std::chrono::steady_clock::time_point last_heartbeat;
     long long rx_bps = 0, tx_bps = 0;
     void event(const std::string& type, const std::string& detail);
+    void end_pause(const std::string& ended_by,const std::string& reason);
+    JSON coverage_status(std::chrono::steady_clock::time_point now) const;
     void sound(bool on) const;
 };

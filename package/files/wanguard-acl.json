@@ -2,6 +2,6 @@
   "wanguard": {
     "description": "Read Wanguard monitor status and recent events",
     "read": { "ubus": { "wanguard": [ "status", "history" ] } },
-    "write": { "ubus": { "wanguard": [ "reload" ] } }
+    "write": { "ubus": { "wanguard": [ "reload", "pause", "resume" ] } }
   }
 }
