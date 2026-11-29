@@ -218,8 +218,9 @@ router.
 Initialize nested repositories with `git submodule update --init --recursive`.
 The standalone build needs C++20 and OpenWrt development headers/libraries for
 `libubus`, `libubox`, and `blobmsg_json`. The OpenWrt package recipe declares
-the runtime package dependencies, including the C++ and GCC runtimes, and
-preserves `/etc/config/wanguard` on package upgrades. Wanguard uses the repository's C++ libraries
+the runtime package dependencies, including `libstdcpp`, and preserves
+`/etc/config/wanguard` on package upgrades. OpenWrt supplies `libgcc` through
+its default `libc` dependency. Wanguard uses the repository's C++ libraries
 through their `Makefile.inc` files.
 
 ```sh
