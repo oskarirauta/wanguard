@@ -1,0 +1,30 @@
+.DEFAULT_GOAL := all
+CXX ?= g++
+CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wpedantic
+INCLUDES += -I./src -I./json/include -I./ubus/include -I./logger/include -I./syslog/include -I./signal/include
+LIBS += -lubox -lblobmsg_json -lubus
+OBJS_DIR := objs
+APP_OBJS := $(OBJS_DIR)/main.o $(OBJS_DIR)/monitor.o
+include json/Makefile.inc
+include ubus/Makefile.inc
+include logger/Makefile.inc
+include syslog/Makefile.inc
+include signal/Makefile.inc
+include uci/Makefile.inc
+include common/Makefile.inc
+
+all: wanguardd
+
+$(shell mkdir -p $(OBJS_DIR))
+
+$(OBJS_DIR)/main.o: src/main.cpp
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
+$(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
+
+wanguardd: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $(SIGNAL_OBJS) $(UCI_OBJS) $(COMMON_OBJS)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(LIBS) -o $@
+
+clean:
+	rm -rf $(OBJS_DIR) wanguardd
+.PHONY: all clean

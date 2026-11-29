@@ -1,0 +1,4 @@
+#!/bin/sh
+[ -n "$(uci -q get wanguard.monitor)" ] || exit 0
+uci commit wanguard
+exit 0
