@@ -1,5 +1,7 @@
 # Prerequisites
 *.d
+!**/acl.d/
+!**/menu.d/
 
 # Compiled Object files
 *.slo
