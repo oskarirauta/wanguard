@@ -93,7 +93,7 @@ return view.extend({
 		var resumeButton=E('button',{'class':'cbi-button cbi-button-positive','type':'button','click':function(){
 			callResume('Resumed from LuCI').then(function(r){pauseMessage.textContent=r&&r.ok?_('Monitoring resumed'):r.error||_('Unable to resume monitoring');});
 		}},_('Resume monitoring'));
-		var pauseControls=E('div',{'class':'cbi-section'},[E('h3',{},_('Operational pause')),E('p',{},[_('Pause duration in seconds'),': ',pauseDuration,' ',_('0 means until manually resumed')]),E('p',{},[_('Reason'),': ',pauseReason]),pauseButton,resumeButton,' ',pauseMessage]);
+		var pauseControls=E('div',{'class':'cbi-section'},[E('h3',{},_('Operational pause')),E('p',{},[_('Pause duration in seconds'),': ',pauseDuration,' ',_('0 means until manually resumed')]),E('p',{},[_('Reason'),': ',pauseReason]),E('p',{'class':'cbi-value-description'},_('The reason is recorded in the event history.')),pauseButton,resumeButton,' ',pauseMessage]);
 		function updatePauseControls(status){pauseButton.style.display=!status||status.paused?'none':'';resumeButton.style.display=status&&status.paused?'':'none';pauseButton.disabled=!status;resumeButton.disabled=!status;pauseDuration.disabled=!status||!!status.paused;pauseReason.disabled=!status||!!status.paused;pauseMessage.textContent=status?'':_('Wanguard daemon is unavailable');}
 		updatePauseControls(data[1]);
 		var history=E('div',{'class':'cbi-section'},[E('h3',{},_('Recent events')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},JSON.stringify(data[2].events||[],null,2))]);
@@ -106,8 +106,12 @@ return view.extend({
 			settingsTab.appendChild(settings);
 			var tabs=E('div',{},[statusTab,pauseTab,historyTab,settingsTab]);
 			window.requestAnimationFrame(function(){
-				if(tabs.isConnected)
-					ui.tabs.initTabGroup(tabs.children);
+				if(!tabs.isConnected)
+					return;
+				ui.tabs.initTabGroup(tabs.children);
+				var actions=tabs.parentNode.querySelector('.cbi-page-actions');
+				if(actions)
+					settingsTab.appendChild(actions);
 			});
 			return tabs;
 		});
