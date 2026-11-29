@@ -23,6 +23,11 @@
 std::unique_ptr<ubus> bus;
 namespace {
 long long number(const std::string& s,long long d) { try { size_t n=0; auto v=std::stoll(s,&n); return n==s.size()?v:d; } catch(...) { return d; } }
+bool normal_log_event(const std::string& type) {
+	return type=="initial_connectivity_failure" || type=="connectivity_established" ||
+		type=="connectivity_lost" || type=="connectivity_restored" ||
+		type=="monitor_pause_started" || type=="monitor_pause_ended";
+}
 std::string option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& d) { try { if(p.contains(type) && p[type].contains(name) && p[type][name].contains(key)) return p[type][name][key].to_string(); } catch(...) {} return d; }
 std::string list_option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& d) {
 	try {
@@ -230,7 +235,8 @@ void Monitor::event(const std::string& type,const std::string& detail) {
 	if(type=="monitor_stopping") e["session_summary"]=coverage_status(std::chrono::steady_clock::now());
     e["observations"]=checks;
     events.push_back(e); while(events.size()>(size_t)cfg.history_size) events.pop_front();
-    logger::info["wanguard"] << type << ": " << detail << std::endl;
+    auto& log=normal_log_event(type)?logger::info:logger::verbose;
+	log["wanguard"] << type << ": " << detail << std::endl;
 }
 JSON Monitor::coverage_status(std::chrono::steady_clock::time_point now) const {
 	JSON j; j["state"]=coverage_state_name(coverage.state());

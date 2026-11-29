@@ -9,6 +9,9 @@ Neighbor information is diagnostic evidence only and never triggers recovery
 on its own. It keeps a bounded in-memory event history and logs state changes
 instead of every probe. The session tracks initial connectivity acquisition
 separately from later connection losses and restorations.
+At normal `info` verbosity, the daemon logs only connectivity lifecycle changes
+and pause start/end events. Other event details remain available through ubus
+history and at `verbose` verbosity; warnings and errors are still reported.
 The daemon records its start time and uses a configurable 120-second soft-start
 period by default; it makes no WAN status requests or probes during that period.
 It also summarizes the timing of repeated confirmed connectivity losses without
