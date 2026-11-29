@@ -32,9 +32,18 @@ make
 ```
 
 The standalone build needs OpenWrt development headers/libraries for `libubus`,
-`libubox`, and `blobmsg_json`. The files under `package/` and `luci/` are OpenWrt
+`libubox`, and `blobmsg_json`. It does not shell out to `curl`, `ping`,
+`nslookup`, or `timeout`: ICMP and DNS probes are implemented inside Wanguard.
+The files under `package/` and `luci/` are OpenWrt
 package recipes; register those recipe directories in an OpenWrt build tree and
 build `wanguard` and `luci-app-wanguard` through its package menu.
+
+The OpenWrt package depends on `libubus`, `libubox`, and `libblobmsg-json`.
+The UCI parser is included from `uci_cpp`; there is no runtime `libuci`
+dependency. The current `netlink_cpp` submodule provides rtnetlink operations
+but no ICMP API, so Wanguard implements ICMP and UDP DNS probes itself using
+Linux/POSIX sockets. The optional speaker alarm uses the kernel console ioctl
+and requires PC speaker support in the router kernel.
 
 Run the standalone diagnosis tests with `make test`; `make` builds the daemon.
 

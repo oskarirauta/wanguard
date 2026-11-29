@@ -3,7 +3,10 @@
 #include <string>
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include "json.hpp"
+#include "probes.hpp"
+#include "diagnosis.hpp"
 
 class Monitor {
 public:
@@ -18,24 +21,44 @@ private:
         std::string wan = "wan";
         int interval = 10, fail_count = 3, recover_count = 2, timeout = 2;
         int history_size = 100, min_outage = 120, max_attempts = 1, cooldown = 1800;
-        bool enabled = true, alert = false;
+        bool enabled = true, alert = false, recover_dns = false;
         std::string recovery = "none", dns_name = "example.com";
         std::string ping_targets = "1.1.1.1 8.8.8.8";
+        std::string local_dns_server = "127.0.0.1";
+        std::string dns_servers = "1.1.1.1 8.8.8.8";
     } cfg;
+    struct ProbeSnapshot {
+        Diagnosis diagnosis;
+        JSON checks;
+        uint64_t rx_bytes = 0, tx_bytes = 0;
+        bool ubus_ok = true;
+    };
+    static ProbeSnapshot collect(const JSON& wan_status, const Config& config);
+    void apply(const ProbeSnapshot& result);
+    std::chrono::steady_clock::time_point started, outage_started, last_recovery;
     std::deque<JSON> events;
     JSON checks;
     std::string diagnosis = "starting";
+    std::string diagnosis_reason = "No completed check cycle yet.";
     bool outage = false;
+    bool connectivity_lost = false, dns_problem = false;
     int failures = 0, successes = 0, recoveries = 0, outages = 0;
     int recovery_attempts = 0;
+    std::string recovery_phase = "idle";
+    std::chrono::steady_clock::time_point recovery_phase_started;
     std::string previous_diagnosis = "starting";
     uint64_t previous_rx_bytes = 0, previous_tx_bytes = 0;
+    std::string previous_device;
     bool have_previous_counters = false;
+    bool worker_active = false, status_pending = false;
+    bool recovery_call_pending = false;
+    std::future<ProbeSnapshot> worker;
+    unsigned long config_generation = 0, worker_generation = 0;
+    std::string recovery_interface;
+    std::chrono::steady_clock::time_point next_check;
     std::chrono::steady_clock::time_point previous_metrics;
     std::chrono::steady_clock::time_point last_heartbeat;
     long long rx_bps = 0, tx_bps = 0;
-    std::chrono::steady_clock::time_point started, outage_started, last_recovery;
     void event(const std::string& type, const std::string& detail);
-    bool probe(const std::string& target, const std::string& device) const;
     void sound(bool on) const;
 };

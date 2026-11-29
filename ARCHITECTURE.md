@@ -18,6 +18,9 @@ action disabled.
   Network-interface restart and device reboot require explicit configuration.
 - Optional pc-speaker alerting is only enabled when configured. It is a local
   alert channel, separate from diagnosis and recovery.
+- ubus interface status and recovery calls use asynchronous requests. Native
+  ICMP and DNS probes run in a worker thread; uloop remains available to serve
+  LuCI and status requests while probes wait for network replies.
 - ubus exposes read-only status/history and controlled configuration/recovery
   methods. LuCI consumes that API; it does not maintain a second state store.
 
@@ -30,14 +33,45 @@ handles operational messages; syslog is reserved for severe transitions and
 failed recovery. Diagnostic snapshots are opt-in and only taken on confirmed
 outage/recovery transitions.
 
+## Diagnosis evidence and decisions
+
+Each cycle records the source and result of each measurement in `status.checks`;
+state-change events copy that check snapshot into history. Current checks are:
+
+| Evidence | Source / probe | Interpretation |
+| --- | --- | --- |
+| Carrier | `/sys/class/net/<l3_device>/carrier`, when available | Known carrier-down means link failure. Missing carrier data is unknown. |
+| Interface/address | `network.interface.<name> status` via ubus | Down interface or missing IPv4 address is a connectivity failure. |
+| Default route | IPv4 default route in that netifd status | Missing route is a connectivity failure. |
+| Gateway | Native ICMP echo to the netifd-reported next hop | Diagnostic only; gateway ICMP may be filtered. |
+| Upstream | Native ICMP echoes to configured IPv4 targets, bound to the reported layer-3 device | One reachable target is sufficient for ICMP reachability. |
+| Router DNS | Native UDP DNS query through the configured local resolver | Diagnoses the router's local DNS path. |
+| External DNS | Native UDP DNS query to configured IPv4 servers, bound to the WAN device | Tests DNS without depending on the local resolver cache. |
+
+Link/interface/address/route failure or simultaneous failure of upstream ICMP
+and all external DNS probes is a connectivity outage. If DNS succeeds while
+ICMP fails, the monitor reports `icmp_filtered` and does not trigger WAN
+recovery. A failed gateway ping does not imply an outage when upstream probes
+work; it is reported as `gateway_icmp_filtered`. DNS-only failures are recorded
+and can alarm, but recovery for them is separately opt-in
+(`recovery.policy.on_dns_failure`, off by default).
+
+The current implementation probes IPv4 only. Probe target lists are capped,
+addresses and DNS names are validated in-process, and each result records
+its target, method, success, and elapsed milliseconds.
+
+No probe executable is required. The native socket probes run on a worker
+thread, while WAN status and recovery methods use ubus asynchronous calls; this
+keeps the uloop responsive during probe timeouts.
+
 ## Initial UCI policy
 
 `monitor`: enabled, WAN logical interface (`wan` default), interval, failure and
-recovery thresholds, probe timeout, ping targets, DNS name and DNS targets.
+recovery thresholds, probe timeout, ping targets, DNS name, local DNS server,
+and external DNS targets.
 `recovery`: action (`none` default, `ifdown_ifup`, `reboot`), minimum outage,
-maximum attempts, rolling window, and cooldown. `history`: bounded event count,
-optional JSONL path and maximum bytes. `alert`: pc-speaker enabled, duration,
-repeat interval, and device path.
+maximum attempts, cooldown, and whether DNS-only failures may trigger recovery.
+`history`: bounded in-memory event count. `alert`: optional pc-speaker enable.
 
 Every setting is validated and clamped to safe limits. Unknown or invalid
 recovery actions resolve to `none`; there is no implicit escalation to reboot.

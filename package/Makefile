@@ -11,7 +11,7 @@ define Package/wanguard
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WAN connection monitor with bounded recovery
-  DEPENDS:=+libubus +libubox +libblobmsg-json +libuci
+  DEPENDS:=+libubus +libubox +libblobmsg-json
 endef
 
 define Package/wanguard/description

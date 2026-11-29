@@ -1,10 +1,6 @@
 #include "monitor.hpp"
 #include "diagnosis.hpp"
 #include <fstream>
-#include <sstream>
-#include <cstdlib>
-#include <cstdio>
-#include <sys/wait.h>
 #include <unistd.h>
 #include "ubus.hpp"
 #include "logger.hpp"
@@ -16,10 +12,13 @@
 #include <sys/ioctl.h>
 #include <linux/kd.h>
 #include <fcntl.h>
+#include <future>
+#include <thread>
+#include <cerrno>
+#include <cstring>
 
 std::unique_ptr<ubus> bus;
 namespace {
-std::string shell_quote(const std::string& s) { std::string o="'"; for(char c:s) { if(c=='\'') o += "'\\''"; else o += c; } return o+"'"; }
 long long number(const std::string& s,long long d) { try { size_t n=0; auto v=std::stoll(s,&n); return n==s.size()?v:d; } catch(...) { return d; } }
 std::string option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& d) { try { if(p.contains(type) && p[type].contains(name) && p[type][name].contains(key)) return p[type][name][key].to_string(); } catch(...) {} return d; }
 uint64_t counter(const std::string& device, const char* name) {
@@ -27,11 +26,21 @@ uint64_t counter(const std::string& device, const char* name) {
 	std::ifstream f("/sys/class/net/"+device+"/statistics/"+name);
 	uint64_t value=0; f>>value; return value;
 }
+JSON probe_json(const std::string& method,const std::string& target,const std::string& device,const ProbeResult& r) {
+	JSON j; j["method"]=method; j["target"]=target; j["success"]=r.success;
+	j["available"]=r.available; j["timed_out"]=r.timed_out; j["duration_ms"]=r.duration_ms;
+	j["error_code"]=r.error_code; j["device"]=device;
+	if(r.error_code) j["error"]=std::strerror(r.error_code);
+	if(r.response_code>=0) j["dns_response_code"]=r.response_code;
+	if(r.answer_count) j["dns_answer_count"]=r.answer_count;
+	return j;
+}
 }
 
-Monitor::Monitor(): started(std::chrono::steady_clock::now()), last_recovery(started-std::chrono::hours(24)), previous_metrics(started), last_heartbeat(started) { reload(); }
+Monitor::Monitor(): started(std::chrono::steady_clock::now()), last_recovery(started-std::chrono::hours(24)), next_check(started), previous_metrics(started), last_heartbeat(started) { reload(); }
 void Monitor::reload() {
     bool was_enabled=cfg.enabled;
+    ++config_generation;
     try {
         UCI::PACKAGE p("wanguard");
         cfg.wan=option(p,"monitor","main","interface",cfg.wan);
@@ -50,21 +59,22 @@ void Monitor::reload() {
         cfg.cooldown=std::clamp((int)number(option(p,"recovery","policy","cooldown","1800"),1800),60,86400);
         cfg.dns_name=option(p,"monitor","main","dns_name",cfg.dns_name);
         cfg.ping_targets=option(p,"monitor","main","ping_targets",cfg.ping_targets);
+        cfg.local_dns_server=option(p,"monitor","main","local_dns_server",cfg.local_dns_server);
+        cfg.dns_servers=option(p,"monitor","main","dns_servers",cfg.dns_servers);
+        cfg.recover_dns=option(p,"recovery","policy","on_dns_failure","0")=="1";
         if(was_enabled && !cfg.enabled) {
             if(outage) event("monitor_disabled",diagnosis);
             outage=false; failures=0; successes=0; sound(false);
             diagnosis="disabled";
+            diagnosis_reason="Monitoring is disabled by UCI configuration.";
         }
     } catch(const std::exception& e) { logger::warning << "Cannot load UCI config: " << e.what() << std::endl; }
 }
-int Monitor::interval() const { return cfg.interval * 1000; }
-bool Monitor::probe(const std::string& host, const std::string& device) const {
-    if(host.empty() || device.empty() || host.front()=='-' || host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:")!=std::string::npos) return false;
-    std::string bind;
-    if(!device.empty() && device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-") == std::string::npos)
-        bind = " -I " + shell_quote(device);
-    std::string cmd="ping -n -c 1 -W "+std::to_string(cfg.timeout)+bind+" "+shell_quote(host)+" >/dev/null 2>&1";
-    int r=std::system(cmd.c_str()); return r!=-1 && WIFEXITED(r) && WEXITSTATUS(r)==0;
+int Monitor::interval() const {
+	if(!cfg.enabled) return 1000;
+	if(status_pending || worker_active || recovery_call_pending || recovery_phase=="waiting_up") return 100;
+	auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(next_check-std::chrono::steady_clock::now()).count();
+	return (int)std::clamp<long long>(ms,100,1000);
 }
 void Monitor::sound(bool on) const {
     if(!cfg.alert) return;
@@ -76,78 +86,178 @@ void Monitor::sound(bool on) const {
 }
 void Monitor::event(const std::string& type,const std::string& detail) {
     JSON e; e["time"]=std::to_string((long long)time(nullptr)); e["type"]=type; e["diagnosis"]=diagnosis; e["detail"]=detail;
+    e["observations"]=checks;
     events.push_back(e); while(events.size()>(size_t)cfg.history_size) events.pop_front();
     logger::info["wanguard"] << type << ": " << detail << std::endl;
 }
-void Monitor::tick() {
-    if(!cfg.enabled) { diagnosis="disabled"; return; }
-    JSON s; bool link=false, carrier=true, address=false, has_route=false, gateway_reachable=false;
-    std::string device, gateway;
-    try {
-        JSON wan=bus->call("network.interface."+cfg.wan,"status");
-        try { link=wan["up"].to_bool(); } catch(...) { link=false; } address=wan["ipv4-address"].size()>0;
-        try { device=wan["l3_device"].to_string(); } catch(...) {}
-        if(!device.empty() && device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-") == std::string::npos) {
-            std::ifstream f("/sys/class/net/"+device+"/carrier");
-            int value=1;
-            if(f >> value) carrier=value==1;
-        }
-        try {
-            JSON routes=wan["route"];
-            for(size_t i=0;i<routes.size();++i) {
-                if(routes[i]["target"].to_string()=="0.0.0.0" && (routes[i]["mask"].to_string().empty() || routes[i]["mask"].to_string()=="0.0.0.0")) {
-                    has_route=true; gateway=routes[i]["nexthop"].to_string(); break;
-                }
-            }
-        } catch(...) {}
-        s["interface_up"]=link; s["has_ipv4"]=address; s["wan_status"]=wan;
-    } catch(...) { s["interface_up"]=false; s["has_ipv4"]=false; }
-    if(!gateway.empty()) gateway_reachable=probe(gateway,device);
-    std::istringstream targets(cfg.ping_targets); std::string target; bool upstream=false; int target_count=0;
-    while(target_count++<4 && targets>>target) upstream = probe(target,device) || upstream;
-    bool dns=false; if(!cfg.dns_name.empty() && cfg.dns_name.front()!='-' && cfg.dns_name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == std::string::npos)
-        dns=(std::system(("timeout 4 nslookup "+shell_quote(cfg.dns_name)+" >/dev/null 2>&1").c_str())==0);
-    s["physical_carrier"]=carrier; s["l3_device"]=device; s["gateway"]=gateway; s["gateway_reachable"]=gateway_reachable;
-    s["has_default_route"]=has_route; s["upstream_reachable"]=upstream; s["dns_resolves"]=dns;
-    diagnosis=classify_wan(carrier,link,address,has_route,gateway_reachable,upstream,dns);
-    auto metric_now=std::chrono::steady_clock::now();
-    uint64_t rx=counter(device,"rx_bytes"), tx=counter(device,"tx_bytes");
-    double elapsed=std::chrono::duration<double>(metric_now-previous_metrics).count();
-    if(have_previous_counters && elapsed>0 && rx>=previous_rx_bytes && tx>=previous_tx_bytes) {
-        rx_bps=(long long)((rx-previous_rx_bytes)*8.0/elapsed);
-        tx_bps=(long long)((tx-previous_tx_bytes)*8.0/elapsed);
-    }
-    previous_rx_bytes=rx; previous_tx_bytes=tx; previous_metrics=metric_now; have_previous_counters=true;
-    s["rx_bps"]=rx_bps; s["tx_bps"]=tx_bps;
-    bool bad=diagnosis!="healthy"; checks=s;
+Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
+	ProbeSnapshot out; JSON s; DiagnosisFacts f;
+	s["sources"]["interface"]="ubus: network.interface."+cfg.wan+" status";
+	s["sources"]["carrier"]="sysfs: /sys/class/net/<l3_device>/carrier";
+	s["sources"]["icmp"]="native ICMP echo socket";
+	s["sources"]["dns"]="native UDP DNS query";
+	try { f.interface_up=wan["up"].to_bool(); } catch(...) {}
+	f.has_ipv4=wan["ipv4-address"].size()>0;
+	std::string device;
+	try { device=wan["l3_device"].to_string(); } catch(...) {}
+	if(!device.empty() && device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")==std::string::npos) {
+		std::ifstream carrier_file("/sys/class/net/"+device+"/carrier"); int value=1;
+		if(carrier_file>>value) { f.carrier_known=true; f.carrier=value==1; }
+	}
+	std::string gateway;
+	try {
+		JSON routes=wan["route"];
+		for(size_t i=0;i<routes.size();++i) if(routes[i]["target"].to_string()=="0.0.0.0" &&
+			(routes[i]["mask"].to_string().empty() || routes[i]["mask"].to_string()=="0.0.0.0")) {
+			f.has_default_route=true; gateway=routes[i]["nexthop"].to_string(); break;
+		}
+	} catch(...) {}
+	s["interface_up"]=f.interface_up; s["ipv4_addresses"]=wan["ipv4-address"]; s["has_ipv4"]=f.has_ipv4;
+	s["physical_carrier_known"]=f.carrier_known; s["physical_carrier"]=f.carrier;
+	s["l3_device"]=device; s["gateway"]=gateway; s["has_default_route"]=f.has_default_route;
+	JSON ping_tests(std::vector<JSON>{}), dns_tests(std::vector<JSON>{});
+	if((!f.carrier_known || f.carrier) && f.interface_up && f.has_ipv4 && f.has_default_route && !device.empty()) {
+		ProbeResult gw;
+		if(!gateway.empty()) gw=icmp_probe(gateway,device,cfg.timeout);
+		f.gateway_probe_available=gw.available; f.gateway_ping=gw.success;
+		ping_tests.append(probe_json("icmp_echo_gateway",gateway,device,gw));
+		std::istringstream targets(cfg.ping_targets); std::string target; int count=0;
+		while(count++<3 && targets>>target) {
+			ProbeResult p=icmp_probe(target,device,cfg.timeout);
+			f.upstream_probe_available=f.upstream_probe_available||p.available;
+			f.upstream_ping=f.upstream_ping||p.success;
+			ping_tests.append(probe_json("icmp_echo_upstream",target,device,p));
+		}
+		ProbeResult local=dns_probe(cfg.dns_name,cfg.local_dns_server,"",std::min(cfg.timeout,3));
+		f.local_dns_available=local.available; f.local_dns=local.success;
+		JSON local_json=probe_json("dns_local",cfg.local_dns_server,"",local); local_json["name"]=cfg.dns_name; dns_tests.append(local_json);
+		std::istringstream servers(cfg.dns_servers); std::string server; int servers_count=0;
+		while(servers_count++<2 && servers>>server) {
+			ProbeResult p=dns_probe(cfg.dns_name,server,device,std::min(cfg.timeout,3));
+			f.external_dns_available=f.external_dns_available||p.available;
+			f.external_dns=f.external_dns||p.success;
+			JSON external_json=probe_json("dns_external",server,device,p); external_json["name"]=cfg.dns_name; dns_tests.append(external_json);
+		}
+	}
+	s["gateway_reachable"]=f.gateway_ping; s["upstream_reachable"]=f.upstream_ping;
+	s["local_dns_resolves"]=f.local_dns; s["external_dns_resolves"]=f.external_dns;
+	s["ping_tests"]=ping_tests; s["dns_tests"]=dns_tests;
+	Diagnosis result=classify_wan(f);
+	out.diagnosis=result; out.checks=s;
+	out.rx_bytes=counter(device,"rx_bytes"); out.tx_bytes=counter(device,"tx_bytes");
+	return out;
+}
+void Monitor::apply(const ProbeSnapshot& result) {
+	diagnosis=result.diagnosis.code; diagnosis_reason=result.diagnosis.reason;
+	connectivity_lost=result.diagnosis.connectivity_lost; dns_problem=result.diagnosis.dns_problem;
+	auto metric_now=std::chrono::steady_clock::now();
+	std::string device=result.checks["l3_device"].to_string();
+	if(device!=previous_device) { have_previous_counters=false; rx_bps=0; tx_bps=0; previous_device=device; }
+	if(result.ubus_ok && !device.empty()) {
+		double elapsed=std::chrono::duration<double>(metric_now-previous_metrics).count();
+		if(have_previous_counters && elapsed>0 && result.rx_bytes>=previous_rx_bytes && result.tx_bytes>=previous_tx_bytes) {
+			rx_bps=(long long)((result.rx_bytes-previous_rx_bytes)*8.0/elapsed);
+			tx_bps=(long long)((result.tx_bytes-previous_tx_bytes)*8.0/elapsed);
+		}
+		previous_rx_bytes=result.rx_bytes; previous_tx_bytes=result.tx_bytes; previous_metrics=metric_now; have_previous_counters=true;
+	} else {
+		have_previous_counters=false; rx_bps=0; tx_bps=0;
+	}
+	JSON s=result.checks; s["rx_bps"]=rx_bps; s["tx_bps"]=tx_bps; checks=s;
     if(diagnosis!=previous_diagnosis) {
-        event(previous_diagnosis=="starting"?"monitor_started":"diagnosis_changed",previous_diagnosis+" -> "+diagnosis);
+        event(previous_diagnosis=="starting"?"monitor_started":"diagnosis_changed",previous_diagnosis+" -> "+diagnosis+": "+diagnosis_reason);
         previous_diagnosis=diagnosis;
     }
-    if(bad) { ++failures; successes=0; if(!outage && failures>=cfg.fail_count) { outage=true; ++outages; outage_started=std::chrono::steady_clock::now(); event("outage_started",diagnosis); sound(true); syslog::critical["wanguard"] << "WAN outage: " << diagnosis << std::endl; } }
-    else { ++successes; failures=0; if(outage && successes>=cfg.recover_count) { outage=false; ++recoveries; sound(false); event("outage_recovered",diagnosis); } }
-    if(outage && cfg.recovery!="none" && recovery_attempts<cfg.max_attempts) {
+	if(!result.diagnosis.conclusive) { next_check=metric_now+std::chrono::seconds(cfg.interval); return; }
+	bool bad=connectivity_lost || dns_problem;
+	if(bad) {
+		++failures; successes=0;
+		if(!outage && failures>=cfg.fail_count) {
+			outage=true; ++outages; outage_started=std::chrono::steady_clock::now();
+			event("outage_started",diagnosis+": "+diagnosis_reason); sound(true);
+			if(connectivity_lost) syslog::critical["wanguard"] << "WAN connectivity outage: " << diagnosis << ": " << diagnosis_reason << std::endl;
+			else syslog::warning["wanguard"] << "WAN DNS degradation: " << diagnosis << ": " << diagnosis_reason << std::endl;
+		}
+	}
+    else { ++successes; failures=0; if(outage && successes>=cfg.recover_count) { outage=false; ++recoveries; sound(false); event("outage_recovered",diagnosis); if(recovery_phase=="verifying") event("recovery_verified",cfg.recovery); recovery_phase="idle"; } }
+    bool action_allowed=connectivity_lost || (dns_problem && cfg.recover_dns);
+	if(outage && action_allowed && recovery_phase=="idle" && !recovery_call_pending && cfg.recovery!="none" && recovery_attempts<cfg.max_attempts) {
         auto now=std::chrono::steady_clock::now();
         if(std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count()>=cfg.min_outage && std::chrono::duration_cast<std::chrono::seconds>(now-last_recovery).count()>=cfg.cooldown) {
-            ++recovery_attempts; last_recovery=now; event("recovery_started",cfg.recovery);
-            try { if(cfg.recovery=="ifdown_ifup") { bus->call("network.interface."+cfg.wan,"down"); bus->call("network.interface."+cfg.wan,"up"); }
-                  else if(cfg.recovery=="reboot") bus->call("system","reboot"); }
-            catch(...) { event("recovery_failed",cfg.recovery); syslog::error["wanguard"] << "Recovery action failed" << std::endl; }
-        }
-    }
-    auto now=std::chrono::steady_clock::now();
-    auto report_period=outage?std::chrono::seconds(300):std::chrono::seconds(900);
-    if(now-last_heartbeat>=report_period) {
-        long long duration=outage?std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count():0;
-        event(outage?"outage_ongoing":"heartbeat",outage?"duration_seconds="+std::to_string(duration):"monitor healthy");
-        last_heartbeat=now;
-    }
+			++recovery_attempts; last_recovery=now; event("recovery_started",cfg.recovery);
+			recovery_call_pending=true;
+			if(cfg.recovery=="ifdown_ifup") {
+				recovery_phase="requesting_down";
+				recovery_interface=cfg.wan;
+				bus->call_async("network.interface."+recovery_interface,"down",JSON(),[this](const JSON&,bool ok) {
+					recovery_call_pending=false;
+					if(ok) { recovery_phase="waiting_up"; recovery_phase_started=std::chrono::steady_clock::now(); }
+					else { recovery_phase="idle"; event("recovery_failed","netifd down request failed"); }
+				});
+			} else if(cfg.recovery=="reboot") {
+				recovery_phase="requesting_reboot";
+				bus->call_async("system","reboot",JSON(),[this](const JSON&,bool ok) {
+					recovery_call_pending=false;
+					recovery_phase="idle";
+					if(ok) event("reboot_requested","system.reboot");
+					else { event("recovery_failed","system reboot request failed"); syslog::error["wanguard"] << "System reboot request failed" << std::endl; }
+				});
+			}
+		}
+	}
+	next_check=metric_now+std::chrono::seconds(cfg.interval);
+}
+void Monitor::tick() {
+	if(worker_active && worker.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
+		try { auto result=worker.get(); if(cfg.enabled && worker_generation==config_generation) apply(result); }
+		catch(const std::exception& e) { event("probe_worker_failed",e.what()); }
+		worker_active=false;
+	}
+	if(!cfg.enabled && recovery_phase!="waiting_up") return;
+	if(recovery_phase=="waiting_up" && !recovery_call_pending && std::chrono::steady_clock::now()-recovery_phase_started>=std::chrono::seconds(2)) {
+		recovery_phase="requesting_up"; recovery_call_pending=true;
+		std::string interface=recovery_interface;
+		bus->call_async("network.interface."+interface,"up",JSON(),[this,interface](const JSON&,bool ok) {
+			recovery_call_pending=false;
+			if(ok) { recovery_phase=cfg.enabled?"verifying":"idle"; event("recovery_interface_up_requested",interface); }
+			else { recovery_phase="idle"; event("recovery_failed","netifd up request failed"); syslog::error["wanguard"] << "WAN recovery up request failed" << std::endl; }
+		});
+	}
+	if(!cfg.enabled) return;
+	if(!worker_active && !status_pending && std::chrono::steady_clock::now()>=next_check) {
+		status_pending=true;
+		const auto generation=config_generation;
+		const auto interface=cfg.wan;
+		const auto config=cfg;
+		bus->call_async("network.interface."+interface,"status",JSON(),[this,generation,config](const JSON& status,bool ok) {
+			status_pending=false;
+			if(!cfg.enabled || generation!=config_generation) return;
+			if(!ok) {
+				ProbeSnapshot failed; failed.ubus_ok=false; failed.diagnosis={"ubus_unavailable","Could not read the WAN interface status from netifd.",false,false,false};
+				failed.checks["status_source"]="ubus call failed"; apply(failed); return;
+			}
+			auto promise=std::make_shared<std::promise<ProbeSnapshot>>();
+			worker=promise->get_future(); worker_active=true; worker_generation=generation;
+			try { std::thread([promise,status,config]() { try { promise->set_value(Monitor::collect(status,config)); } catch(...) { promise->set_exception(std::current_exception()); } }).detach(); }
+			catch(const std::exception& e) { worker_active=false; ProbeSnapshot failed; failed.diagnosis={"probe_worker_failed",e.what(),false,false,false}; apply(failed); }
+		});
+	}
+	auto now=std::chrono::steady_clock::now();
+	auto report_period=outage?std::chrono::seconds(300):std::chrono::seconds(900);
+	if(now-last_heartbeat>=report_period) {
+		long long duration=outage?std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count():0;
+		event(outage?"outage_ongoing":"heartbeat",outage?"duration_seconds="+std::to_string(duration):"monitor healthy");
+		last_heartbeat=now;
+	}
 }
 JSON Monitor::status() const {
-    JSON j; j["state"]=diagnosis; j["outage"]=outage; j["checks"]=checks;
+    JSON j; j["state"]=diagnosis; j["reason"]=diagnosis_reason; j["outage"]=outage; j["checks"]=checks;
     j["uptime_seconds"]=(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-started).count();
     j["outage_seconds"]=outage?(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-outage_started).count():0;
     j["interface"]=cfg.wan; j["recovery_action"]=cfg.recovery;
+    j["connectivity_lost"]=connectivity_lost; j["dns_problem"]=dns_problem;
+    j["recovery_phase"]=recovery_phase;
+    j["check_in_progress"]=status_pending || worker_active;
     j["rx_bps"]=checks["rx_bps"]; j["tx_bps"]=checks["tx_bps"];
     j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_attempts; return j;
 }
