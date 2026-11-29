@@ -45,7 +45,6 @@ public:
 	int establishments_count() const { return establishments; }
 	int restorations_count() const { return restorations; }
 	void suspend() {
-		failure_active_=false;
 		failure_samples=0;
 		healthy_samples=0;
 	}

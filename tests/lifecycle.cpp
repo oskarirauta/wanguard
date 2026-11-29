@@ -32,4 +32,12 @@ int main() {
 	assert(lifecycle.restorations_count()==1);
 	assert(lifecycle.observe(true,false,2,2).empty());
 	assert(lifecycle.establishments_count()==1 && lifecycle.losses_count()==1 && lifecycle.restorations_count()==1);
+	assert(lifecycle.observe(true,true,2,2).empty());
+	assert(lifecycle.observe(true,true,2,2)=="connectivity_lost");
+	lifecycle.suspend();
+	assert(lifecycle.state()==std::string("offline")); // Pause preserves the last known state.
+	assert(lifecycle.observe(true,false,2,2).empty());
+	assert(lifecycle.state()==std::string("offline")); // One resumed success is not yet a restoration.
+	assert(lifecycle.observe(true,false,2,2)=="connectivity_restored");
+	assert(lifecycle.state()==std::string("online"));
 }

@@ -15,7 +15,12 @@ function statusPanel(status) {
 	var confidenceText = confidence === 'confirmed' ? _('Confirmed by available evidence') :
 		confidence === 'partial' ? _('Partial: some checks were unavailable') : _('Inconclusive: available checks cannot establish WAN state');
 	var state = status.state || 'starting';
+	var lifecycleState = status.connectivity_state || 'acquiring';
+	if (status.connectivity_state_stale)
+		lifecycleState += ' (' + _('last known') + ')';
 	var startedAt = status.started_at ? new Date(status.started_at * 1000).toLocaleString() : _('Unknown');
+	var lastCheckAt = status.last_check_available ? new Date(status.last_check_at * 1000).toLocaleString() : _('No completed check');
+	var lastCheckAge = status.last_check_available ? _(' (%d seconds ago)').format(status.last_check_age_seconds) : '';
 	var facts = status.checks || {};
 	var periodicity = status.periodicity || {};
 	var coverage = status.coverage || {};
@@ -31,7 +36,7 @@ function statusPanel(status) {
 		E('p', {}, status.reason || _('Waiting for the first check')),
 		E('p', {}, [E('strong', {}, _('Confirmed outage: ')), status.outage ? _('Yes') : _('No')]),
 		E('p', {}, [E('strong', {}, _('Monitoring: ')), status.paused ? _('Paused') : status.monitor_enabled ? _('Enabled') : _('Disabled in configuration')]),
-		E('p', {}, [E('strong', {}, _('Connectivity lifecycle: ')), status.connectivity_state || 'acquiring']),
+		E('p', {}, [E('strong', {}, _('Connectivity lifecycle: ')), lifecycleState]),
 		E('p', {}, [E('strong', {}, _('Session transitions: ')), _('Initial failures'), ': ' + (status.initial_connectivity_failures || 0) + ', ', _('Established'), ': ' + (status.connectivity_establishments || 0) + ', ', _('Later losses'), ': ' + (status.connectivity_losses || 0) + ', ', _('Restorations'), ': ' + (status.connectivity_restorations || 0)]),
 		E('h4', {}, _('Observed evidence')),
 		evidence,
@@ -44,6 +49,11 @@ function statusPanel(status) {
 	];
 	if (status.paused)
 		children.splice(7, 0, E('p', {}, [E('strong', {}, _('Pause: ')), status.pause_reason || _('No reason supplied'), ' — ', status.pause_duration_seconds ? _('automatic resume in %d seconds').format(status.pause_remaining_seconds || 0) : _('until manually resumed')]));
+	children.splice(4, 0, E('p', {}, [E('strong', {}, _('Last completed check: ')), lastCheckAt, lastCheckAge, status.last_check_available ? ' — ' + status.last_check_diagnosis + ' (' + status.last_check_confidence + ')' : '']));
+	if (status.checks_stale && status.last_check_available)
+		children.splice(5, 0, E('p', {}, _('Evidence and traffic rates are from the last check and are stale.')));
+	else if (!status.last_check_available)
+		children.splice(5, 0, E('p', {}, _('No completed measurement is available yet.')));
 	return E('div', { 'class': 'cbi-section' }, children);
 }
 

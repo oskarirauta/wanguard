@@ -66,6 +66,12 @@ intervals are excluded from both availability and downtime totals. Pause start
 and end events include timestamps, reason, duration, and whether the end was
 manual or automatic. Events remain bounded in memory.
 
+`status` includes the latest completed check time and age, its diagnosis and
+confidence, and stale flags for evidence, lifecycle state, and traffic rates.
+During a pause the operational state is `paused`; the last measured diagnosis
+and `connectivity_state` remain available as time-stamped last-known values.
+Current confidence is inconclusive until measurements resume.
+
 ## Diagnosis evidence and decisions
 
 Each cycle records the source and result of each measurement in `status.checks`;

@@ -61,6 +61,13 @@ private:
     std::string diagnosis_reason = "No completed check cycle yet.";
     std::string diagnosis_confidence = "inconclusive";
     bool diagnosis_conclusive = false;
+    bool last_check_available = false;
+    std::time_t last_check_walltime = 0;
+    std::chrono::steady_clock::time_point last_check_monotime{};
+    std::string last_check_diagnosis = "none";
+    std::string last_check_reason;
+    std::string last_check_confidence = "inconclusive";
+    bool last_check_conclusive = false;
     bool outage = false;
     bool outage_connectivity_loss = false;
     bool connectivity_lost = false, dns_problem = false;

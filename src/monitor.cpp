@@ -120,7 +120,7 @@ void Monitor::reload() {
 		cfg.enabled=false;
 		configuration_initialized=true;
 		diagnosis="disabled"; diagnosis_reason="Monitoring is disabled because its UCI configuration file could not be created.";
-		diagnosis_confidence="confirmed"; diagnosis_conclusive=true;
+		diagnosis_confidence="inconclusive"; diagnosis_conclusive=false;
 		if(!paused) coverage.transition(CoverageState::configuration_disabled,std::chrono::steady_clock::now());
 		if(was_enabled) event("monitor_configuration_disabled","UCI configuration file is unavailable; monitoring remains disabled.");
 		return;
@@ -157,9 +157,9 @@ void Monitor::reload() {
 			event("monitor_configuration_disabled","UCI monitor.enabled was set to zero.");
 			if(recovery_machine.phase()==RecoveryPhase::verifying) recovery_machine.cancel_verification();
 			outage=false; outage_connectivity_loss=false; failures=0; successes=0; sound(false);
-			connectivity_lifecycle.suspend(); connectivity_lost=false; dns_problem=false;
+			connectivity_lifecycle.suspend();
 			diagnosis=paused?"paused":"disabled"; diagnosis_reason=paused?"Monitoring is paused; UCI monitoring is also disabled.":"Monitoring is disabled by UCI configuration.";
-			diagnosis_confidence="confirmed"; diagnosis_conclusive=true; previous_diagnosis=diagnosis;
+			diagnosis_confidence="inconclusive"; diagnosis_conclusive=false; previous_diagnosis=diagnosis;
 		} else if(!was_enabled && cfg.enabled) {
 			if(!paused) coverage.transition(startup_grace_remaining_seconds(started,std::chrono::steady_clock::now(),cfg.startup_grace)>0 && !first_check_completed?CoverageState::soft_start:CoverageState::unknown,std::chrono::steady_clock::now());
 			event("monitor_configuration_enabled","UCI monitor.enabled was set to one.");
@@ -196,6 +196,13 @@ void Monitor::event(const std::string& type,const std::string& detail) {
 	e["uptime_seconds"]=(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-started).count();
 	e["confidence"]=diagnosis_confidence; e["conclusive"]=diagnosis_conclusive;
 	e["monitor_paused"]=paused; e["monitor_enabled"]=cfg.enabled; e["coverage_state"]=coverage_state_name(coverage.state());
+	e["last_check_available"]=last_check_available;
+	if(last_check_available) {
+		e["last_check_at"]=(long long)last_check_walltime;
+		e["last_check_age_seconds"]=(long long)std::max<long long>(0,std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-last_check_monotime).count());
+		e["last_check_diagnosis"]=last_check_diagnosis;
+		e["last_check_confidence"]=last_check_confidence;
+	}
 	if(type=="monitor_pause_started" && pause_wall_started) {
 		e["pause_started_at"]=(long long)pause_wall_started; e["pause_reason"]=pause_reason;
 		e["pause_duration_seconds"]=pause_duration_seconds;
@@ -250,9 +257,8 @@ bool Monitor::pause(const std::string& reason,int duration_seconds,std::string& 
 	if(recovery_machine.phase()==RecoveryPhase::verifying) recovery_machine.cancel_verification();
 	event("monitor_pause_started","reason="+(reason.empty()?"unspecified":reason)+"; duration_seconds="+std::to_string(duration_seconds)+"; outage_interrupted="+(outage?"true":"false"));
 	outage=false; outage_connectivity_loss=false; failures=0; successes=0; sound(false);
-	connectivity_lost=false; dns_problem=false;
 	diagnosis="paused"; diagnosis_reason=reason.empty()?"Monitoring paused by operator.":"Monitoring paused: "+reason;
-	diagnosis_confidence="confirmed"; diagnosis_conclusive=true; previous_diagnosis="paused";
+	diagnosis_confidence="inconclusive"; diagnosis_conclusive=false; previous_diagnosis="paused";
 	last_heartbeat=now;
 	return true;
 }
@@ -273,8 +279,8 @@ void Monitor::end_pause(const std::string& ended_by,const std::string& reason) {
 	++config_generation;
 	diagnosis=cfg.enabled?"starting":"disabled";
 	diagnosis_reason=cfg.enabled?"Monitoring resumed; waiting for a fresh check.":"Monitoring remains disabled by UCI configuration.";
-	diagnosis_confidence=cfg.enabled?"inconclusive":"confirmed"; diagnosis_conclusive=!cfg.enabled;
-	connectivity_lost=false; dns_problem=false; checks=JSON::Object();
+	diagnosis_confidence="inconclusive"; diagnosis_conclusive=false;
+	have_previous_counters=false;
 	previous_diagnosis="paused"; last_heartbeat=now;
 	next_check=first_check_completed?now:started+std::chrono::seconds(cfg.startup_grace);
 	event("monitor_pause_ended","ended_by="+ended_by+"; duration_seconds="+std::to_string(duration)+"; reason="+(reason.empty()?"none":reason));
@@ -371,6 +377,9 @@ void Monitor::apply(const ProbeSnapshot& result) {
 	first_check_completed=true;
 	diagnosis=result.diagnosis.code; diagnosis_reason=result.diagnosis.reason;
 	diagnosis_confidence=result.diagnosis.confidence; diagnosis_conclusive=result.diagnosis.conclusive;
+	last_check_available=true; last_check_walltime=std::time(nullptr); last_check_monotime=std::chrono::steady_clock::now();
+	last_check_diagnosis=diagnosis; last_check_reason=diagnosis_reason;
+	last_check_confidence=diagnosis_confidence; last_check_conclusive=diagnosis_conclusive;
 	connectivity_lost=result.diagnosis.connectivity_lost; dns_problem=result.diagnosis.dns_problem;
 	auto metric_now=std::chrono::steady_clock::now();
 	CoverageState sample_coverage=!result.diagnosis.conclusive?CoverageState::unknown:
@@ -378,6 +387,7 @@ void Monitor::apply(const ProbeSnapshot& result) {
 	coverage.transition(sample_coverage,metric_now);
 	std::string device=result.checks["l3_device"].to_string();
 	if(device!=previous_device) { have_previous_counters=false; rx_bps=0; tx_bps=0; previous_device=device; }
+	if(!have_previous_counters) { rx_bps=0; tx_bps=0; }
 	if(result.ubus_ok && !device.empty()) {
 		double elapsed=std::chrono::duration<double>(metric_now-previous_metrics).count();
 		if(have_previous_counters && elapsed>0 && result.rx_bytes>=previous_rx_bytes && result.tx_bytes>=previous_tx_bytes) {
@@ -520,8 +530,18 @@ void Monitor::tick() {
 }
 JSON Monitor::status() const {
     JSON j; j["state"]=diagnosis; j["reason"]=diagnosis_reason; j["outage"]=outage; j["checks"]=checks;
-    j["confidence"]=diagnosis_confidence; j["conclusive"]=diagnosis_conclusive;
     auto now=std::chrono::steady_clock::now();
+	long long last_check_age=last_check_available?std::max<long long>(0,std::chrono::duration_cast<std::chrono::seconds>(now-last_check_monotime).count()):-1;
+	const bool check_data_stale=paused || !cfg.enabled || !last_check_available || diagnosis=="starting" || last_check_age>cfg.interval;
+	j["confidence"]=(paused || !cfg.enabled)?"inconclusive":diagnosis_confidence;
+	j["conclusive"]=!paused && cfg.enabled && diagnosis_conclusive;
+	j["last_check_available"]=last_check_available;
+	j["last_check_at"]=(long long)last_check_walltime;
+	j["last_check_age_seconds"]=last_check_age;
+	j["last_check_diagnosis"]=last_check_diagnosis; j["last_check_reason"]=last_check_reason;
+	j["last_check_confidence"]=last_check_confidence; j["last_check_conclusive"]=last_check_conclusive;
+	j["checks_stale"]=check_data_stale; j["connectivity_state_stale"]=check_data_stale;
+	j["metrics_stale"]=check_data_stale; j["metrics_age_seconds"]=last_check_age;
 	int grace_remaining=cfg.enabled?startup_grace_remaining_seconds(started,now,cfg.startup_grace):0;
     j["started_at"]=(long long)wall_started;
     j["startup_grace_seconds"]=cfg.startup_grace;
@@ -555,7 +575,7 @@ JSON Monitor::status() const {
 	j["periodicity"]=period;
     j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());
 	    j["check_in_progress"]=!paused && (status_pending || worker_active);
-    j["rx_bps"]=checks["rx_bps"]; j["tx_bps"]=checks["tx_bps"];
+    j["rx_bps"]=rx_bps; j["tx_bps"]=tx_bps;
     j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_machine.attempts(); return j;
 }
 JSON Monitor::history() const { std::vector<JSON> a; for(const auto& e:events) a.push_back(e); return JSON(a); }
