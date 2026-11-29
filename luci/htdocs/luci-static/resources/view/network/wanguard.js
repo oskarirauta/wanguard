@@ -102,6 +102,14 @@ return view.extend({
 		var historyTab=E('div',{'data-tab':'history','data-tab-title':_('Events')},history);
 		var settingsTab=E('div',{'data-tab':'settings','data-tab-title':_('Settings')});
 		poll.add(function(){return Promise.all([safeCall(callStatus,null),safeCall(callHistory,{events:[]})]).then(function(v){statusTab.replaceChild(statusPanel(v[0]),current);current=statusTab.firstChild;updatePauseControls(v[0]);history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);});});
-		return m.render().then(function(settings){settingsTab.appendChild(settings);return E('div',{},[statusTab,pauseTab,historyTab,settingsTab]);});
+		return m.render().then(function(settings){
+			settingsTab.appendChild(settings);
+			var tabs=E('div',{},[statusTab,pauseTab,historyTab,settingsTab]);
+			window.requestAnimationFrame(function(){
+				if(tabs.isConnected)
+					ui.tabs.initTabGroup(tabs.children);
+			});
+			return tabs;
+		});
 	}
 });
