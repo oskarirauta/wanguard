@@ -43,7 +43,7 @@ use its ubus `reload` method or restart that process after editing UCI.
 | `monitor.main.dns_servers` | External IPv4 DNS servers | `1.1.1.1`, `8.8.8.8` |
 | `recovery.policy.action` | `none`, `ifdown_ifup`, or `reboot` | `none` |
 | `recovery.policy.minimum_outage` | Confirmed outage age before recovery | `120` seconds |
-| `recovery.policy.max_attempts` | Maximum recovery attempts per daemon session | `1` |
+| `recovery.policy.max_attempts` | Maximum recovery attempts per confirmed outage | `1` |
 | `recovery.policy.cooldown` | Minimum time between attempts | `1800` seconds |
 | `recovery.policy.verification_timeout` | Time allowed to verify recovery | `180` seconds |
 | `recovery.policy.on_dns_failure` | Allows recovery for DNS-only failures | `0` |
@@ -53,9 +53,29 @@ use its ubus `reload` method or restart that process after editing UCI.
 | `history.limits.persistent_max_bytes` | Maximum file size, bytes | `262144` |
 | `alert.local.pcspeaker` | Optional local PC-speaker alarm | `0` |
 
+On a successful reload, Wanguard applies the new configuration as a unit.
+An invalid or unreadable configuration leaves the previous settings active
+and the ubus `reload` reply includes `ok: false` and an error message.
+Changing the logical WAN interface clears its previous diagnostic evidence.
+
 The daemon validates and clamps numeric settings. Invalid recovery actions fall
 back to `none`. Probe targets are IPv4-only. No ping, DNS, curl, or timeout
 executable is needed.
+
+### Automatic recovery
+
+The attempt budget resets when healthy measurements reach the configured
+success threshold. In ubus status, `recovery_attempts_current_outage` reports
+the current budget usage and `recovery_attempts_total` reports the session
+total. WAN restart verification allows time for DHCP and uses fresh
+measurements after the interface comes back up.
+
+With `action 'reboot'`, Wanguard creates `/etc/wanguard-reboot.pending` before
+requesting a reboot. Any existing marker blocks another automatic reboot
+until Wanguard confirms a healthy connection, even if the previous reboot
+request was not acknowledged. If the daemon cannot safely create the marker,
+it blocks the automatic reboot and logs a warning. The marker needs writable
+storage under `/etc` that survives a reboot.
 
 ### Persistent event history
 
@@ -79,7 +99,9 @@ write routine successful probes. Each retained record is one compact JSON
 object per line. Updates rewrite the bounded ring through a temporary file and
 atomic rename; the file is limited by both record count and byte size. The
 daemon creates files with owner-only permissions. If the path is invalid or
-unwritable, in-memory monitoring continues and a warning is logged.
+unwritable, in-memory monitoring continues and a warning is logged. Use a
+dedicated file in a directory controlled by the administrator. Slow storage
+can temporarily delay ubus responses when history is read or updated.
 
 The ubus `history` method returns the persistent records plus current-session
 events, deduplicated. It remains bounded by the persistent file limit and the
@@ -196,7 +218,8 @@ router.
 Initialize nested repositories with `git submodule update --init --recursive`.
 The standalone build needs C++20 and OpenWrt development headers/libraries for
 `libubus`, `libubox`, and `blobmsg_json`. The OpenWrt package recipe declares
-the runtime package dependencies. Wanguard uses the repository's C++ libraries
+the runtime package dependencies, including the C++ and GCC runtimes, and
+preserves `/etc/config/wanguard` on package upgrades. Wanguard uses the repository's C++ libraries
 through their `Makefile.inc` files.
 
 ```sh

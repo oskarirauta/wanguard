@@ -58,7 +58,7 @@ $(OBJS_DIR)/coverage-test: tests/coverage.cpp src/coverage.hpp
 $(OBJS_DIR)/config-bootstrap-test: tests/config_bootstrap.cpp src/config_bootstrap.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
 
-$(OBJS_DIR)/probes-test: tests/probes.cpp src/probes.cpp src/probes.hpp
+$(OBJS_DIR)/probes-test: tests/probes.cpp src/probes.cpp src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/probes.cpp src/probes.cpp
 
 test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-test $(OBJS_DIR)/neighbor-test $(OBJS_DIR)/lifecycle-test $(OBJS_DIR)/startup-test $(OBJS_DIR)/periodicity-test $(OBJS_DIR)/coverage-test $(OBJS_DIR)/config-bootstrap-test

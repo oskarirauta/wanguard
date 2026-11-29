@@ -51,18 +51,26 @@ inline bool recovery_allowed(const RecoveryGates& g) {
 class RecoveryMachine {
 public:
 	RecoveryPhase phase() const { return current; }
-	int attempts() const { return attempt_count; }
+	int attempts() const { return total_attempts; }
+	int outage_attempts() const { return attempt_count; }
+	bool can_retry() const { return !verification_unknown; }
+	void end_outage() {
+		attempt_count = 0;
+		verification_unknown = false;
+	}
 
 	bool begin(const std::string& action) {
 		if(current != RecoveryPhase::idle || (action != "ifdown_ifup" && action != "reboot")) return false;
 		++attempt_count;
+		++total_attempts;
 		current = action == "ifdown_ifup" ? RecoveryPhase::requesting_down : RecoveryPhase::requesting_reboot;
 		return true;
 	}
 
 	RecoveryResult down_complete(bool ok) {
 		if(current != RecoveryPhase::requesting_down) return RecoveryResult::none;
-		current = ok ? RecoveryPhase::waiting_up : RecoveryPhase::idle;
+		// A missing acknowledgement cannot rule out an executed down request.
+		current = RecoveryPhase::waiting_up;
 		return ok ? RecoveryResult::none : RecoveryResult::failed;
 	}
 
@@ -72,9 +80,14 @@ public:
 		return true;
 	}
 
+	void retry_up() {
+		if(current==RecoveryPhase::requesting_up) current=RecoveryPhase::waiting_up;
+	}
+
 	RecoveryResult up_complete(bool ok) {
 		if(current != RecoveryPhase::requesting_up) return RecoveryResult::none;
 		current = ok ? RecoveryPhase::verifying : RecoveryPhase::idle;
+		last_verification_failed = false;
 		return ok ? RecoveryResult::none : RecoveryResult::failed;
 	}
 
@@ -90,14 +103,17 @@ public:
 			current = RecoveryPhase::idle;
 			return RecoveryResult::verified;
 		}
-		current = RecoveryPhase::idle;
-		return RecoveryResult::failed;
+		last_verification_failed = true;
+		return RecoveryResult::none;
 	}
+
+	void verification_unknown_sample() { last_verification_failed = false; }
 
 	RecoveryResult verification_timeout() {
 		if(current != RecoveryPhase::verifying) return RecoveryResult::none;
 		current = RecoveryPhase::idle;
-		return RecoveryResult::inconclusive;
+		verification_unknown = !last_verification_failed;
+		return last_verification_failed ? RecoveryResult::failed : RecoveryResult::inconclusive;
 	}
 
 	bool cancel_verification() {
@@ -109,4 +125,7 @@ public:
 private:
 	RecoveryPhase current = RecoveryPhase::idle;
 	int attempt_count = 0;
+	int total_attempts = 0;
+	bool last_verification_failed = false;
+	bool verification_unknown = false;
 };

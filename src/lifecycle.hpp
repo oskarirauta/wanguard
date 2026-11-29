@@ -44,6 +44,11 @@ public:
 	int losses_count() const { return losses; }
 	int establishments_count() const { return establishments; }
 	int restorations_count() const { return restorations; }
+	void change_interface() {
+		established_=false;
+		failure_active_=false;
+		suspend();
+	}
 	void suspend() {
 		failure_samples=0;
 		healthy_samples=0;

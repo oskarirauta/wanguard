@@ -4,6 +4,7 @@
 #include <chrono>
 #include <ctime>
 #include <cstdint>
+#include <csignal>
 #include <future>
 #include "json.hpp"
 #include "probes.hpp"
@@ -16,11 +17,11 @@
 
 class Monitor {
 public:
-    Monitor(std::chrono::steady_clock::time_point process_started, std::time_t wall_started);
+    Monitor(std::chrono::steady_clock::time_point process_started, std::time_t wall_started, const volatile std::sig_atomic_t& stop_signal);
     void tick();
     JSON status() const;
     JSON history() const;
-    void reload();
+    bool reload(std::string& error);
     int interval() const;
     bool pause(const std::string& reason,int duration_seconds,std::string& error);
     bool resume(const std::string& reason,std::string& error);
@@ -46,6 +47,9 @@ private:
         bool ubus_ok = true;
     };
     static ProbeSnapshot collect(const JSON& wan_status, const Config& config);
+    const volatile std::sig_atomic_t& stop_signal;
+    void complete_down(bool ok);
+    void complete_up(bool ok);
     void apply(const ProbeSnapshot& result);
     std::chrono::steady_clock::time_point started, outage_started, last_recovery;
     std::time_t wall_started = 0;
@@ -89,6 +93,9 @@ private:
     std::future<ProbeSnapshot> worker;
     unsigned long config_generation = 0, worker_generation = 0;
     std::string recovery_interface;
+    unsigned long recovery_request = 0;
+    int up_requests = 0;
+    bool reboot_guard_warning = false;
     std::chrono::steady_clock::time_point next_check;
     std::chrono::steady_clock::time_point previous_metrics;
     std::chrono::steady_clock::time_point last_heartbeat;

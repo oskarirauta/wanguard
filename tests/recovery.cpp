@@ -31,12 +31,23 @@ int main() {
 	assert(machine.phase()==RecoveryPhase::verifying);
 	assert(machine.observe(false,false)==RecoveryResult::none);
 	assert(machine.phase()==RecoveryPhase::verifying); // Unknown measurements do not finish verification.
-	assert(machine.observe(true,false)==RecoveryResult::failed);
+	assert(machine.observe(true,false)==RecoveryResult::none);
+	assert(machine.phase()==RecoveryPhase::verifying);
+	assert(machine.verification_timeout()==RecoveryResult::failed);
+	assert(machine.can_retry());
 	assert(machine.phase()==RecoveryPhase::idle); // A conclusive failure permits a cooldown-governed retry.
 	assert(machine.begin("ifdown_ifup") && machine.attempts()==2);
 	assert(machine.down_complete(false)==RecoveryResult::failed);
-	assert(machine.phase()==RecoveryPhase::idle);
-	g.attempts=machine.attempts(); assert(!recovery_allowed(g)); // The policy gate caps retries.
+	assert(machine.phase()==RecoveryPhase::waiting_up);
+	assert(machine.begin_up());
+	machine.retry_up();
+	assert(machine.phase()==RecoveryPhase::waiting_up && machine.begin_up());
+	assert(machine.up_complete(true)==RecoveryResult::none);
+	assert(machine.observe(true,true)==RecoveryResult::verified);
+	g.attempts=machine.outage_attempts(); assert(!recovery_allowed(g)); // The policy gate caps retries.
+	machine.end_outage();
+	assert(machine.outage_attempts()==0 && machine.attempts()==2);
+	g.attempts=machine.outage_attempts(); assert(recovery_allowed(g));
 	RecoveryMachine reboot;
 	assert(reboot.begin("reboot"));
 	assert(reboot.reboot_complete(true)==RecoveryResult::requested);
@@ -53,8 +64,12 @@ int main() {
 
 	RecoveryMachine timeout;
 	timeout.begin("ifdown_ifup"); timeout.down_complete(true); timeout.begin_up(); timeout.up_complete(true);
+	timeout.observe(true,false);
+	timeout.verification_unknown_sample();
 	assert(timeout.verification_timeout()==RecoveryResult::inconclusive);
-	assert(timeout.phase()==RecoveryPhase::idle);
+	assert(timeout.phase()==RecoveryPhase::idle && !timeout.can_retry());
+	timeout.end_outage();
+	assert(timeout.can_retry());
 
 	RecoveryMachine paused;
 	paused.begin("ifdown_ifup"); paused.down_complete(true); paused.begin_up(); paused.up_complete(true);

@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
@@ -27,7 +28,7 @@ inline bool append_persistent_event(const std::string& path,
 	}
 
 	std::vector<std::string> records;
-	int input=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+	int input=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
 	if(input>=0) {
 		struct stat st{};
 		if(::fstat(input,&st)<0) {
@@ -70,7 +71,6 @@ inline bool append_persistent_event(const std::string& path,
 			if(end>begin) records.emplace_back(contents.substr(begin,end-begin));
 			begin=end+1;
 		}
-		if(begin<contents.size()) records.emplace_back(contents.substr(begin));
 	} else if(errno!=ENOENT) {
 		error=errno;
 		return false;
@@ -79,17 +79,15 @@ inline bool append_persistent_event(const std::string& path,
 	records.push_back(event);
 	size_t total=0;
 	for(const auto& record:records) total+=record.size()+1;
-	while(!records.empty() && (records.size()>max_events || total>max_bytes)) {
-		total-=records.front().size()+1;
-		records.erase(records.begin());
-	}
-	if(records.empty()) { error=EFBIG; return false; }
+	size_t first=0;
+	while(records.size()-first>max_events || total>max_bytes)
+		total-=records[first++].size()+1;
 
-	const std::string temporary=path+".tmp";
-	int output=::open(temporary.c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);
+	std::string temporary=path+".XXXXXX";
+	int output=::mkostemp(temporary.data(),O_CLOEXEC);
 	if(output<0) { error=errno; return false; }
-	for(const auto& record:records) {
-		std::string line=record+"\n";
+	for(size_t i=first;i<records.size();++i) {
+		std::string line=records[i]+"\n";
 		size_t written=0;
 		while(written<line.size()) {
 			ssize_t n=::write(output,line.data()+written,line.size()-written);
@@ -107,7 +105,7 @@ inline bool append_persistent_event(const std::string& path,
 inline std::vector<std::string> read_persistent_events(const std::string& path,
 		std::size_t max_bytes) {
 	std::vector<std::string> records;
-	int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+	int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
 	if(fd<0) return records;
 	struct stat st{};
 	if(::fstat(fd,&st)<0 || !S_ISREG(st.st_mode)) { ::close(fd); return records; }

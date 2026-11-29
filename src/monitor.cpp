@@ -29,19 +29,21 @@ bool normal_log_event(const std::string& type) {
 		type=="connectivity_lost" || type=="connectivity_restored" ||
 		type=="monitor_pause_started" || type=="monitor_pause_ended";
 }
-std::string option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& d) { try { if(p.contains(type) && p[type].contains(name) && p[type][name].contains(key)) return p[type][name][key].to_string(); } catch(...) {} return d; }
+std::string option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& fallback) {
+	if(p.contains(type) && p[type].contains(name) && p[type][name].contains(key))
+		return p[type][name][key].to_string();
+	return fallback;
+}
 std::string list_option(UCI::PACKAGE& p,const char* type,const char* name,const char* key,const std::string& d) {
-	try {
-		if(!p.contains(type) || !p[type].contains(name) || !p[type][name].contains(key)) return d;
-		auto& values=p[type][name][key];
-		if(values.type()!=UCI::TYPE::ARRAY) return values.to_string();
-		std::string result;
-		for(const auto& value:values) {
-			if(!result.empty()) result+=' ';
-			result+=value.to_string();
-		}
-		return result.empty()?d:result;
-	} catch(...) { return d; }
+	if(!p.contains(type) || !p[type].contains(name) || !p[type][name].contains(key)) return d;
+	auto& values=p[type][name][key];
+	if(values.type()!=UCI::TYPE::ARRAY) return values.to_string();
+	std::string result;
+	for(const auto& value:values) {
+		if(!result.empty()) result+=' ';
+		result+=value.to_string();
+	}
+	return result.empty()?d:result;
 }
 const std::string& fallback_config() {
 	static const std::string value=
@@ -89,6 +91,22 @@ bool ensure_config_file() {
 	}
 	return true;
 }
+constexpr const char* reboot_guard_path="/etc/wanguard-reboot.pending";
+
+int arm_reboot_guard() {
+	const int directory=open("/etc",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if(directory<0) return errno;
+	const int marker=open(reboot_guard_path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	int error=marker<0?errno:0;
+	if(marker>=0) {
+		if(fsync(marker)<0) error=errno;
+		if(close(marker)<0 && !error) error=errno;
+		if(fsync(directory)<0 && !error) error=errno;
+	}
+	close(directory);
+	return error;
+}
+
 bool valid_reason(const std::string& reason) {
 	if(reason.size()>160) return false;
 	for(unsigned char c:reason) if(c<0x20 || c==0x7f) return false;
@@ -111,91 +129,122 @@ JSON probe_json(const std::string& method,const std::string& target,const std::s
 }
 }
 
-Monitor::Monitor(std::chrono::steady_clock::time_point process_started,std::time_t process_wall_started):
-	started(process_started), last_recovery(started-std::chrono::hours(24)), wall_started(process_wall_started),
+Monitor::Monitor(std::chrono::steady_clock::time_point process_started,std::time_t process_wall_started,
+		const volatile std::sig_atomic_t& signal):
+	stop_signal(signal), started(process_started), last_recovery(started-std::chrono::hours(24)), wall_started(process_wall_started),
 	next_check(started), previous_metrics(started), last_heartbeat(started) {
-	reload();
+	std::string error;
+	reload(error);
 	next_check=started+std::chrono::seconds(cfg.startup_grace);
 	checks=JSON::Object();
 	coverage.begin(!cfg.enabled?CoverageState::configuration_disabled:
 		(startup_grace_remaining_seconds(started,std::chrono::steady_clock::now(),cfg.startup_grace)>0?CoverageState::soft_start:CoverageState::unknown),started);
 	event("monitor_starting","started_at="+std::to_string((long long)wall_started)+"; startup_grace_seconds="+std::to_string(cfg.startup_grace));
 }
-void Monitor::reload() {
-    bool was_enabled=cfg.enabled;
-    bool initial_load=!configuration_initialized;
-    ++config_generation;
-    if(!ensure_config_file()) {
-		cfg.enabled=false;
-		configuration_initialized=true;
-		diagnosis="disabled"; diagnosis_reason="Monitoring is disabled because its UCI configuration file could not be created.";
-		diagnosis_confidence="inconclusive"; diagnosis_conclusive=false;
-		if(!paused) coverage.transition(CoverageState::configuration_disabled,std::chrono::steady_clock::now());
-		if(was_enabled) event("monitor_configuration_disabled","UCI configuration file is unavailable; monitoring remains disabled.");
-		if(!initial_load) event("monitor_configuration_reload_failed","UCI configuration file is unavailable.");
-		return;
+bool Monitor::reload(std::string& error) {
+	error.clear();
+	if(stop_signal) {
+		error="Daemon is stopping.";
+		return false;
 	}
-    try {
-        UCI::PACKAGE p("wanguard");
-        cfg.wan=option(p,"monitor","main","interface",cfg.wan);
-        if(cfg.wan.empty() || cfg.wan.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")!=std::string::npos) cfg.wan="wan";
-        cfg.interval=std::clamp((int)number(option(p,"monitor","main","interval","10"),10),2,3600);
-        cfg.fail_count=std::clamp((int)number(option(p,"monitor","main","failure_threshold","3"),3),1,20);
-        cfg.recover_count=std::clamp((int)number(option(p,"monitor","main","recovery_threshold","2"),2),1,20);
-        cfg.timeout=std::clamp((int)number(option(p,"monitor","main","timeout","2"),2),1,30);
-        cfg.startup_grace=std::clamp((int)number(option(p,"monitor","main","startup_grace","120"),120),0,1800);
-        cfg.history_size=std::clamp((int)number(option(p,"history","limits","max_events","100"),100),10,1000);
-        cfg.persistent_history_path=option(p,"history","limits","persistent_path","");
-        if(cfg.persistent_history_path.size()>256 || (!cfg.persistent_history_path.empty() &&
-			(cfg.persistent_history_path.front()!='/' || cfg.persistent_history_path.find_first_of("\n\r")!=std::string::npos))) {
+	const bool initial_load=!configuration_initialized;
+	Config candidate;
+	try {
+		if(!ensure_config_file()) throw std::runtime_error("UCI configuration file is unavailable.");
+		UCI::PACKAGE p("wanguard");
+		candidate.wan=option(p,"monitor","main","interface","wan");
+		if(candidate.wan.empty() || candidate.wan.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")!=std::string::npos) candidate.wan="wan";
+		candidate.interval=std::clamp<long long>(number(option(p,"monitor","main","interval","10"),10),2,3600);
+		candidate.fail_count=std::clamp<long long>(number(option(p,"monitor","main","failure_threshold","3"),3),1,20);
+		candidate.recover_count=std::clamp<long long>(number(option(p,"monitor","main","recovery_threshold","2"),2),1,20);
+		candidate.timeout=std::clamp<long long>(number(option(p,"monitor","main","timeout","2"),2),1,30);
+		candidate.startup_grace=std::clamp<long long>(number(option(p,"monitor","main","startup_grace","120"),120),0,1800);
+		candidate.history_size=std::clamp<long long>(number(option(p,"history","limits","max_events","100"),100),10,1000);
+		candidate.persistent_history_path=option(p,"history","limits","persistent_path","");
+		if(candidate.persistent_history_path.size()>256 || (!candidate.persistent_history_path.empty() &&
+			(candidate.persistent_history_path.front()!='/' || candidate.persistent_history_path.find_first_of("\n\r")!=std::string::npos))) {
 			logger::warning["wanguard"] << "Ignoring invalid history persistent_path; expected an absolute path up to 256 characters." << std::endl;
-			cfg.persistent_history_path.clear();
+			candidate.persistent_history_path.clear();
 		}
-		cfg.persistent_history_size=std::clamp((int)number(option(p,"history","limits","persistent_max_events","500"),500),10,5000);
-		cfg.persistent_history_bytes=std::clamp((int)number(option(p,"history","limits","persistent_max_bytes","262144"),262144),4096,4194304);
-        cfg.enabled=option(p,"monitor","main","enabled","1")!="0";
-        cfg.alert=option(p,"alert","local","pcspeaker","0")=="1";
-        cfg.recovery=option(p,"recovery","policy","action","none");
-        if(cfg.recovery!="none" && cfg.recovery!="ifdown_ifup" && cfg.recovery!="reboot") cfg.recovery="none";
-        cfg.min_outage=std::clamp((int)number(option(p,"recovery","policy","minimum_outage","120"),120),30,86400);
-        cfg.max_attempts=std::clamp((int)number(option(p,"recovery","policy","max_attempts","1"),1),0,10);
-        cfg.cooldown=std::clamp((int)number(option(p,"recovery","policy","cooldown","1800"),1800),60,86400);
-        cfg.verify_timeout=std::clamp((int)number(option(p,"recovery","policy","verification_timeout","180"),180),30,900);
-        cfg.dns_name=option(p,"monitor","main","dns_name",cfg.dns_name);
-        cfg.ping_targets=list_option(p,"monitor","main","ping_targets",cfg.ping_targets);
-        cfg.local_dns_server=option(p,"monitor","main","local_dns_server",cfg.local_dns_server);
-        cfg.dns_servers=list_option(p,"monitor","main","dns_servers",cfg.dns_servers);
-        cfg.recover_dns=option(p,"recovery","policy","on_dns_failure","0")=="1";
-        if(!first_check_completed) next_check=started+std::chrono::seconds(cfg.startup_grace);
+		candidate.persistent_history_size=std::clamp<long long>(number(option(p,"history","limits","persistent_max_events","500"),500),10,5000);
+		candidate.persistent_history_bytes=std::clamp<long long>(number(option(p,"history","limits","persistent_max_bytes","262144"),262144),4096,4194304);
+		candidate.enabled=option(p,"monitor","main","enabled","0")=="1";
+		candidate.alert=option(p,"alert","local","pcspeaker","0")=="1";
+		candidate.recovery=option(p,"recovery","policy","action","none");
+		if(candidate.recovery!="none" && candidate.recovery!="ifdown_ifup" && candidate.recovery!="reboot") candidate.recovery="none";
+		candidate.min_outage=std::clamp<long long>(number(option(p,"recovery","policy","minimum_outage","120"),120),30,86400);
+		candidate.max_attempts=std::clamp<long long>(number(option(p,"recovery","policy","max_attempts","1"),1),0,10);
+		candidate.cooldown=std::clamp<long long>(number(option(p,"recovery","policy","cooldown","1800"),1800),60,86400);
+		candidate.verify_timeout=std::clamp<long long>(number(option(p,"recovery","policy","verification_timeout","180"),180),30,900);
+		candidate.dns_name=option(p,"monitor","main","dns_name","example.com");
+		candidate.ping_targets=list_option(p,"monitor","main","ping_targets","1.1.1.1 8.8.8.8");
+		candidate.local_dns_server=option(p,"monitor","main","local_dns_server","127.0.0.1");
+		candidate.dns_servers=list_option(p,"monitor","main","dns_servers","1.1.1.1 8.8.8.8");
+		candidate.recover_dns=option(p,"recovery","policy","on_dns_failure","0")=="1";
+	} catch(const std::exception& e) {
+		error=e.what();
+		logger::warning << "Cannot load UCI config: " << error << std::endl;
 		if(initial_load) {
-			configuration_initialized=true;
-			if(!cfg.enabled) { diagnosis="disabled"; diagnosis_reason="Monitoring is disabled by UCI configuration."; previous_diagnosis="disabled"; }
-		} else if(was_enabled && !cfg.enabled) {
-			if(!paused) coverage.transition(CoverageState::configuration_disabled,std::chrono::steady_clock::now());
-			event("monitor_configuration_disabled","UCI monitor.enabled was set to zero.");
-			if(recovery_machine.phase()==RecoveryPhase::verifying) recovery_machine.cancel_verification();
-			outage=false; outage_connectivity_loss=false; failures=0; successes=0; sound(false);
+			diagnosis=previous_diagnosis="disabled";
+			diagnosis_reason="Cannot load UCI configuration: "+error;
+		} else {
+			event("monitor_configuration_reload_failed",error);
+		}
+		return false;
+	}
+
+	const bool was_enabled=cfg.enabled;
+	const bool changed_interface=cfg.wan!=candidate.wan;
+	if(cfg.persistent_history_path!=candidate.persistent_history_path)
+		persistent_history_warning=false;
+	cfg=std::move(candidate);
+	configuration_initialized=true;
+	++config_generation;
+	while(events.size()>static_cast<size_t>(cfg.history_size)) events.pop_front();
+
+	const auto now=std::chrono::steady_clock::now();
+	const bool grace=startup_grace_remaining_seconds(started,now,cfg.startup_grace)>0;
+	next_check=grace?started+std::chrono::seconds(cfg.startup_grace):now;
+	if(changed_interface || was_enabled!=cfg.enabled || initial_load) {
+		if(changed_interface) {
+			connectivity_lifecycle.change_interface();
+			connectivity_loss_times_ms.clear();
+			recovery_machine.end_outage();
+		} else {
 			connectivity_lifecycle.suspend();
-			diagnosis=paused?"paused":"disabled"; diagnosis_reason=paused?"Monitoring is paused; UCI monitoring is also disabled.":"Monitoring is disabled by UCI configuration.";
-			diagnosis_confidence="inconclusive"; diagnosis_conclusive=false; previous_diagnosis=diagnosis;
-		} else if(!was_enabled && cfg.enabled) {
-			if(!paused) coverage.transition(startup_grace_remaining_seconds(started,std::chrono::steady_clock::now(),cfg.startup_grace)>0 && !first_check_completed?CoverageState::soft_start:CoverageState::unknown,std::chrono::steady_clock::now());
-			event("monitor_configuration_enabled","UCI monitor.enabled was set to one.");
-			if(!paused) {
-				diagnosis="starting"; diagnosis_reason="Monitoring enabled; waiting for a fresh check.";
-				diagnosis_confidence="inconclusive"; diagnosis_conclusive=false; previous_diagnosis="disabled";
-				if(first_check_completed) next_check=std::chrono::steady_clock::now();
-			}
-        }
-    } catch(const std::exception& e) {
-		logger::warning << "Cannot load UCI config: " << e.what() << std::endl;
-		if(!initial_load) event("monitor_configuration_reload_failed",e.what());
-		return;
+		}
+		recovery_machine.cancel_verification();
+		outage=false;
+		outage_connectivity_loss=false;
+		connectivity_lost=dns_problem=false;
+		failures=successes=0;
+		last_check_available=false;
+		last_check_walltime=0;
+		last_check_diagnosis="none";
+		last_check_confidence="inconclusive";
+		last_check_reason.clear();
+		last_check_conclusive=false;
+		checks=JSON::Object();
+		have_previous_counters=false;
+		rx_bps=tx_bps=0;
+		diagnosis=previous_diagnosis=paused?"paused":cfg.enabled?"starting":"disabled";
+		diagnosis_confidence="inconclusive";
+		diagnosis_conclusive=false;
+		diagnosis_reason=paused?"Monitoring paused.":cfg.enabled?
+			"Waiting for a fresh check.":"Monitoring is disabled by UCI configuration.";
+		if(!paused && !initial_load)
+			coverage.transition(!cfg.enabled?CoverageState::configuration_disabled:
+				grace?CoverageState::soft_start:CoverageState::unknown,now);
+		if(!initial_load && was_enabled!=cfg.enabled)
+			event(cfg.enabled?"monitor_configuration_enabled":"monitor_configuration_disabled",
+			      cfg.enabled?"UCI monitoring enabled.":"UCI monitoring disabled.");
 	}
 	if(!initial_load)
 		event("monitor_configuration_reloaded","interface="+cfg.wan+"; enabled="+(cfg.enabled?"true":"false")+"; interval_seconds="+std::to_string(cfg.interval)+"; recovery_action="+cfg.recovery);
+	return true;
 }
 int Monitor::interval() const {
+	if(stop_signal || recovery_call_pending || recovery_machine.phase()==RecoveryPhase::waiting_up) return 100;
 	if(!cfg.enabled) return 1000;
 	if(paused) {
 		if(!pause_duration_seconds) return 1000;
@@ -257,7 +306,8 @@ void Monitor::event(const std::string& type,const std::string& detail) {
 			"monitor_configuration_disabled","recovery_started","recovery_verified",
 			"recovery_failed","recovery_verification_failed","recovery_verification_timeout",
 			"recovery_interface_up_requested","recovery_verification_skipped",
-			"reboot_requested","outage_started","outage_recovered"
+			"reboot_requested","reboot_blocked","recovery_down_unconfirmed",
+			"recovery_up_unconfirmed","outage_started","outage_recovered"
 		};
 		if(std::find(persisted_types.begin(),persisted_types.end(),type)!=persisted_types.end()) {
 			int error=0;
@@ -423,7 +473,7 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 	return out;
 }
 void Monitor::apply(const ProbeSnapshot& result) {
-	if(paused || !cfg.enabled) return;
+	if(stop_signal || paused || !cfg.enabled) return;
 	first_check_completed=true;
 	diagnosis=result.diagnosis.code; diagnosis_reason=result.diagnosis.reason;
 	diagnosis_confidence=result.diagnosis.confidence; diagnosis_conclusive=result.diagnosis.conclusive;
@@ -453,7 +503,11 @@ void Monitor::apply(const ProbeSnapshot& result) {
         event(previous_diagnosis=="starting"?"monitor_started":"diagnosis_changed",previous_diagnosis+" -> "+diagnosis+": "+diagnosis_reason);
         previous_diagnosis=diagnosis;
     }
-	if(!result.diagnosis.conclusive) { next_check=metric_now+std::chrono::seconds(cfg.interval); return; }
+	if(!result.diagnosis.conclusive) {
+		recovery_machine.verification_unknown_sample();
+		next_check=metric_now+std::chrono::seconds(cfg.interval);
+		return;
+	}
 	const std::string lifecycle_event=connectivity_lifecycle.observe(true,connectivity_lost,cfg.fail_count,cfg.recover_count);
 	if(!lifecycle_event.empty()) {
 		event(lifecycle_event,diagnosis+": "+diagnosis_reason);
@@ -475,7 +529,15 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		}
 	}
 	else {
-		++successes; failures=0;
+		if(successes<=cfg.recover_count) ++successes;
+		failures=0;
+		recovery_machine.verification_unknown_sample();
+		if(successes==cfg.recover_count) {
+			recovery_machine.end_outage();
+			if(unlink(reboot_guard_path)<0 && errno!=ENOENT)
+				logger::warning["wanguard"] << "Cannot clear reboot guard: " << std::strerror(errno) << std::endl;
+			reboot_guard_warning=false;
+		}
 		if(successes>=cfg.recover_count && recovery_machine.observe(true,true)==RecoveryResult::verified)
 			event("recovery_verified",active_recovery_action);
 		if(outage && successes>=cfg.recover_count) {
@@ -484,73 +546,141 @@ void Monitor::apply(const ProbeSnapshot& result) {
 			outage_connectivity_loss=false;
 		}
 	}
-	if(bad && recovery_machine.phase()==RecoveryPhase::verifying &&
-	   recovery_machine.observe(true,false)==RecoveryResult::failed)
-		event("recovery_verification_failed",diagnosis+": "+diagnosis_reason);
+	if(bad) recovery_machine.observe(true,false);
 	auto now=std::chrono::steady_clock::now();
 	RecoveryGates gates;
-	gates.enabled=cfg.enabled; gates.outage=outage; gates.conclusive=result.diagnosis.conclusive;
+	gates.enabled=cfg.enabled && !stop_signal && recovery_machine.can_retry(); gates.outage=outage; gates.conclusive=result.diagnosis.conclusive;
 	gates.connectivity_lost=connectivity_lost; gates.dns_problem=dns_problem; gates.allow_dns_recovery=cfg.recover_dns;
 	gates.call_pending=recovery_call_pending; gates.action=cfg.recovery; gates.phase=recovery_machine.phase();
-	gates.attempts=recovery_machine.attempts(); gates.maximum_attempts=cfg.max_attempts;
+	gates.attempts=recovery_machine.outage_attempts(); gates.maximum_attempts=cfg.max_attempts;
 	gates.minimum_outage_elapsed=std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count()>=cfg.min_outage;
 	gates.cooldown_elapsed=std::chrono::duration_cast<std::chrono::seconds>(now-last_recovery).count()>=cfg.cooldown;
-	if(recovery_allowed(gates) && recovery_machine.begin(cfg.recovery)) {
-		last_recovery=now; active_recovery_action=cfg.recovery; event("recovery_started",cfg.recovery);
-		recovery_call_pending=true;
-		if(cfg.recovery=="ifdown_ifup") {
-			recovery_interface=cfg.wan;
-			bus->call_async("network.interface."+recovery_interface,"down",JSON(),[this](const JSON&,bool ok) {
-				recovery_call_pending=false;
-				if(recovery_machine.down_complete(ok)==RecoveryResult::failed) {
-					event("recovery_failed","netifd down request failed");
-					syslog::error["wanguard"] << "WAN recovery down request failed" << std::endl;
-				} else recovery_phase_started=std::chrono::steady_clock::now();
-			});
-		} else if(cfg.recovery=="reboot") {
-			bus->call_async("system","reboot",JSON(),[this](const JSON&,bool ok) {
-				recovery_call_pending=false;
-				RecoveryResult result=recovery_machine.reboot_complete(ok);
-				if(result==RecoveryResult::requested) event("reboot_requested","system.reboot");
-				else if(result==RecoveryResult::failed) {
-					event("recovery_failed","system reboot request failed");
-					syslog::error["wanguard"] << "System reboot request failed" << std::endl;
+	if(recovery_allowed(gates) && !stop_signal) {
+		if(cfg.recovery=="reboot") {
+			const int error=arm_reboot_guard();
+			if(error) {
+				if(!reboot_guard_warning) {
+					event("reboot_blocked",error==EEXIST?
+						"Previous automatic reboot has not been followed by confirmed recovery.":
+						std::string("Cannot store reboot guard: ")+std::strerror(error));
+					logger::warning["wanguard"] << "Automatic reboot blocked: " << std::strerror(error) << std::endl;
+					reboot_guard_warning=true;
 				}
-			});
+				next_check=metric_now+std::chrono::seconds(cfg.interval);
+				return;
+			}
+		}
+		if(!stop_signal && recovery_machine.begin(cfg.recovery)) {
+			last_recovery=now;
+			active_recovery_action=cfg.recovery;
+			recovery_call_pending=true;
+			++config_generation;
+			const auto request=++recovery_request;
+			recovery_phase_started=now;
+			if(cfg.recovery=="ifdown_ifup") {
+				recovery_interface=cfg.wan;
+				up_requests=0;
+				bus->call_async("network.interface."+recovery_interface,"down",JSON(),[this,request](const JSON&,bool ok) {
+					if(request==recovery_request) complete_down(ok);
+				});
+			} else {
+				bus->call_async("system","reboot",JSON(),[this,request](const JSON&,bool ok) {
+					if(request!=recovery_request) return;
+					recovery_call_pending=false;
+					if(recovery_machine.reboot_complete(ok)==RecoveryResult::requested)
+						event("reboot_requested","system.reboot");
+					else
+						event("recovery_failed","System reboot request was not acknowledged; reboot guard remains armed.");
+				});
+			}
+			event("recovery_started",cfg.recovery);
 		}
 	}
 	next_check=metric_now+std::chrono::seconds(cfg.interval);
 }
+void Monitor::complete_down(bool ok) {
+	++recovery_request;
+	recovery_call_pending=false;
+	recovery_machine.down_complete(ok);
+	recovery_phase_started=std::chrono::steady_clock::now();
+	if(!ok) event("recovery_down_unconfirmed","netifd down was not acknowledged; up will still be requested.");
+}
+
+void Monitor::complete_up(bool ok) {
+	++recovery_request;
+	recovery_call_pending=false;
+	const auto now=std::chrono::steady_clock::now();
+	recovery_phase_started=now;
+	if(!ok && up_requests<2) {
+		recovery_machine.retry_up();
+		event("recovery_up_unconfirmed","netifd up was not acknowledged; retrying up.");
+		return;
+	}
+	if(recovery_machine.up_complete(ok)==RecoveryResult::failed) {
+		event("recovery_failed","netifd up could not be confirmed");
+		syslog::error["wanguard"] << "WAN recovery up could not be confirmed" << std::endl;
+		return;
+	}
+	++config_generation;
+	successes=0;
+	next_check=now;
+	event("recovery_interface_up_requested",recovery_interface);
+	if(stop_signal || paused || !cfg.enabled || recovery_interface!=cfg.wan)
+		recovery_machine.cancel_verification();
+}
+
 void Monitor::tick() {
-	if(worker_active && worker.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
-		try { auto result=worker.get(); if(cfg.enabled && !paused && worker_generation==config_generation) apply(result); }
-		catch(const std::exception& e) { if(!paused) { coverage.transition(CoverageState::unknown,std::chrono::steady_clock::now()); event("probe_worker_failed",e.what()); } }
-		worker_active=false;
-	}
-	auto tick_now=std::chrono::steady_clock::now();
-	if(coverage.state()==CoverageState::soft_start && startup_grace_remaining_seconds(started,tick_now,cfg.startup_grace)==0)
-		coverage.transition(CoverageState::unknown,tick_now);
-	if(paused && pause_duration_seconds && tick_now>=pause_deadline) end_pause("automatic","pause duration elapsed");
-	if(!paused && recovery_machine.phase()==RecoveryPhase::verifying &&
-	   std::chrono::steady_clock::now()-recovery_phase_started>=std::chrono::seconds(cfg.verify_timeout)) {
-		if(recovery_machine.verification_timeout()==RecoveryResult::inconclusive)
-			event("recovery_verification_timeout","WAN state was not confirmed within "+std::to_string(cfg.verify_timeout)+" seconds.");
-	}
-	if(!cfg.enabled && recovery_machine.phase()!=RecoveryPhase::waiting_up) return;
-	if(recovery_machine.phase()==RecoveryPhase::waiting_up && !recovery_call_pending && std::chrono::steady_clock::now()-recovery_phase_started>=std::chrono::seconds(2)) {
-		recovery_machine.begin_up(); recovery_call_pending=true;
-		std::string interface=recovery_interface;
-		bus->call_async("network.interface."+interface,"up",JSON(),[this,interface](const JSON&,bool ok) {
+	const auto now=std::chrono::steady_clock::now();
+	auto phase=recovery_machine.phase();
+	if(recovery_call_pending && now-recovery_phase_started>=std::chrono::seconds(5)) {
+		if(phase==RecoveryPhase::requesting_down) complete_down(false);
+		else if(phase==RecoveryPhase::requesting_up) complete_up(false);
+		else if(phase==RecoveryPhase::requesting_reboot) {
+			++recovery_request;
 			recovery_call_pending=false;
-			if(recovery_machine.up_complete(ok)==RecoveryResult::failed) { event("recovery_failed","netifd up request failed"); syslog::error["wanguard"] << "WAN recovery up request failed" << std::endl; }
-			else {
-				recovery_phase_started=std::chrono::steady_clock::now(); event("recovery_interface_up_requested",interface);
-				if(paused && recovery_machine.cancel_verification()) event("recovery_verification_skipped","monitor paused after interface restart; interface is back up");
-			}
+			recovery_machine.reboot_complete(false);
+			event("recovery_failed","System reboot acknowledgement timed out; reboot guard remains armed.");
+		}
+	}
+	phase=recovery_machine.phase();
+	if(phase==RecoveryPhase::waiting_up && now-recovery_phase_started>=std::chrono::seconds(2)) {
+		recovery_machine.begin_up();
+		recovery_call_pending=true;
+		++up_requests;
+		recovery_phase_started=now;
+		const auto request=++recovery_request;
+		bus->call_async("network.interface."+recovery_interface,"up",JSON(),[this,request](const JSON&,bool ok) {
+			if(request==recovery_request) complete_up(ok);
 		});
 	}
-	if(!cfg.enabled) return;
-	if(paused) return;
+	if(stop_signal) return;
+
+	phase=recovery_machine.phase();
+	if(phase==RecoveryPhase::verifying && now-recovery_phase_started>=std::chrono::seconds(cfg.verify_timeout)) {
+		const auto result=recovery_machine.verification_timeout();
+		if(result==RecoveryResult::failed)
+			event("recovery_verification_failed","WAN was still unhealthy at the verification deadline.");
+		else
+			event("recovery_verification_timeout","WAN recovery remained inconclusive at the verification deadline.");
+	}
+	const bool may_measure=cfg.enabled && !paused && shutdown_ready() && phase!=RecoveryPhase::requesting_reboot;
+	if(worker_active && worker.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
+		try {
+			auto result=worker.get();
+			if(may_measure && worker_generation==config_generation && !stop_signal) apply(result);
+		} catch(const std::exception& e) {
+			if(may_measure && worker_generation==config_generation && !stop_signal) {
+				recovery_machine.verification_unknown_sample();
+				coverage.transition(CoverageState::unknown,now);
+				event("probe_worker_failed",e.what());
+			}
+		}
+		worker_active=false;
+	}
+	if(coverage.state()==CoverageState::soft_start && startup_grace_remaining_seconds(started,now,cfg.startup_grace)==0)
+		coverage.transition(CoverageState::unknown,now);
+	if(paused && pause_duration_seconds && now>=pause_deadline) end_pause("automatic","pause duration elapsed");
+	if(!may_measure || stop_signal || !shutdown_ready() || recovery_call_pending) return;
 	if(startup_grace_remaining_seconds(started,std::chrono::steady_clock::now(),cfg.startup_grace)>0) return;
 	if(!worker_active && !status_pending && std::chrono::steady_clock::now()>=next_check) {
 		status_pending=true;
@@ -559,7 +689,7 @@ void Monitor::tick() {
 		const auto config=cfg;
 		bus->call_async("network.interface."+interface,"status",JSON(),[this,generation,config](const JSON& status,bool ok) {
 			status_pending=false;
-			if(!cfg.enabled || generation!=config_generation) return;
+			if(stop_signal || !cfg.enabled || paused || generation!=config_generation) return;
 			if(!ok) {
 				ProbeSnapshot failed; failed.ubus_ok=false; failed.diagnosis={"ubus_unavailable","Could not read the WAN interface status from netifd.",false,false,false};
 				failed.checks["status_source"]="ubus call failed"; apply(failed); return;
@@ -570,7 +700,6 @@ void Monitor::tick() {
 			catch(const std::exception& e) { worker_active=false; ProbeSnapshot failed; failed.diagnosis={"probe_worker_failed",e.what(),false,false,false}; apply(failed); }
 		});
 	}
-	auto now=std::chrono::steady_clock::now();
 	auto report_period=outage?std::chrono::seconds(300):std::chrono::seconds(900);
 	if(now-last_heartbeat>=report_period) {
 		long long duration=outage?std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count():0;
@@ -626,7 +755,10 @@ JSON Monitor::status() const {
     j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());
 	    j["check_in_progress"]=!paused && (status_pending || worker_active);
     j["rx_bps"]=rx_bps; j["tx_bps"]=tx_bps;
-    j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_machine.attempts(); return j;
+    j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_machine.attempts();
+	j["recovery_attempts_total"]=recovery_machine.attempts();
+	j["recovery_attempts_current_outage"]=recovery_machine.outage_attempts();
+	return j;
 }
 JSON Monitor::history() const {
 	std::vector<JSON> result;

@@ -70,11 +70,14 @@ int main(int argc,char** argv) {
     try {
         daemon_signals.install();
         bus=std::make_unique<ubus>();
-        monitor=std::make_unique<Monitor>(process_started,process_wall_started);
+        monitor=std::make_unique<Monitor>(process_started,process_wall_started,received_signal);
         bus->add_object("wanguard", {
             { .name="status", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->status(); } },
             { .name="history", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r["events"]=monitor->history(); } },
-            { .name="reload", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ monitor->reload(); r["ok"]=true; } },
+            { .name="reload", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ std::string error;
+                const bool ok=monitor->reload(error);
+                r["ok"]=ok;
+                if(!ok) r["error"]=error; } },
             { .name="pause", .cb=[&monitor](const std::string&,const JSON& args,JSON& r){
                 long long duration=0; std::string reason;
                 try { if(args.contains("duration")) duration=args["duration"].to_number(); } catch(...) { duration=-1; }

@@ -11,11 +11,15 @@ define Package/wanguard
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WAN connection monitor with bounded recovery
-  DEPENDS:=+libubus +libubox +libblobmsg-json
+  DEPENDS:=+libubus +libubox +libblobmsg-json +libstdcpp +libgcc
 endef
 
 define Package/wanguard/description
  C++ WAN monitoring daemon, ubus API, UCI configuration and optional recovery.
+endef
+
+define Package/wanguard/conffiles
+/etc/config/wanguard
 endef
 
 define Build/Prepare

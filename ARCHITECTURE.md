@@ -36,19 +36,22 @@ action disabled.
 - Recovery is a bounded state machine: observe, confirm, wait/cooldown, perform
   at most the configured action, then verify. The default action is `none`.
   Network-interface restart and device reboot require explicit configuration.
-  Restart always proceeds through `down`, a short wait, and `up`, even if
-  monitoring is disabled or paused, or service appears to return during the
-  restart. A daemon shutdown also waits until the interface is back up. A
-  conclusive failed verification returns the state machine to idle for a
-  cooldown-governed retry; inconclusive verification waits up to the configured
-  timeout and never triggers a retry by itself.
+  The attempt budget applies per outage and resets after confirmed recovery.
+  Wanguard sends `up` even if `down` was not acknowledged, and retries an
+  unacknowledged `up` once. Shutdown blocks new probes and recovery actions
+  and lets an ongoing interface restart finish its bounded cleanup.
+  Verification uses only fresh probes after `up` and waits for the success
+  threshold or configured deadline. A conclusive failure at the deadline can
+  permit a retry subject to cooldown and the outage budget. An inconclusive
+  deadline suppresses retries until confirmed recovery. A separate marker in
+  `/etc` blocks automatic reboot loops across process and device restarts.
 - Optional pc-speaker alerting is only enabled when configured. It is a local
   alert channel, separate from diagnosis and recovery.
 - ubus interface status and recovery calls use asynchronous requests. Native
   ICMP and DNS probes run in a worker thread; uloop remains available to serve
   LuCI and status requests while probes wait for network replies.
-- ubus exposes read-only status/history and controlled configuration/recovery
-  methods. LuCI consumes that API; it does not maintain a second state store.
+- ubus exposes status, history, configuration reload, and monitoring pause
+  and resume. LuCI consumes that API; it does not maintain a second state store.
 
 ## Persistence and events
 
@@ -62,8 +65,8 @@ each retained event; ordinary probe results are never written. The ubus
 history response combines retained file events with the current in-memory
 session history, removing exact duplicate records. `logger_cpp` handles
 operational messages; syslog is reserved for severe transitions and failed
-recovery. Diagnostic snapshots are opt-in and only taken on confirmed
-outage/recovery transitions.
+recovery. The optional history file is read and updated on the event loop,
+so slow storage can temporarily delay ubus responses.
 
 Status and the final session summary report monotonic coverage separately for
 soft start, configuration-disabled time, planned pause, available connectivity,
