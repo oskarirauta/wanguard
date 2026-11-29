@@ -29,6 +29,6 @@ private:
     int recovery_attempts = 0;
     std::chrono::steady_clock::time_point started, outage_started, last_recovery;
     void event(const std::string& type, const std::string& detail);
-    bool probe(const std::string& target) const;
+    bool probe(const std::string& target, const std::string& device) const;
     void sound(bool on) const;
 };

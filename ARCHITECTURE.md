@@ -9,7 +9,7 @@ action disabled.
 - `wanguardd` is a C++17 procd service and the only owner of monitoring state.
 - netifd/ubus supplies the configured logical WAN interface state. Probe targets
   are user-configurable; no gateway or interface address is compiled in.
-- A diagnosis combines link/carrier, lease/address/route, gateway reachability,
+- A diagnosis combines netifd link/protocol state, lease/address/default route, gateway reachability,
   independent upstream reachability, and DNS checks. Each check has its own
   result. Repeated failures confirm an outage; repeated successes confirm
   recovery. A single failed target is not enough to restart anything.

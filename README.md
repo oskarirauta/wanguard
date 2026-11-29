@@ -19,18 +19,19 @@ enabling automatic recovery on a live router.
 
 ## Build
 
-The standalone Makefile uses the repository's C++ submodules. Initialize nested
-submodules as well:
+The standalone Makefile uses the repository's C++ submodules. Clone recursively
+to initialize nested dependencies as well:
 
 ```sh
 git clone --recurse-submodules <repository>
-git -C common submodule update --init --recursive
+git submodule update --init --recursive
 make
 ```
 
-The build needs OpenWrt development headers/libraries for `libubus`, `libubox`,
-and `blobmsg_json`. For an OpenWrt SDK, place `package/` in a feed (or use it as
-a package directory) and build `wanguard`; the LuCI package is in `luci/`.
+The standalone build needs OpenWrt development headers/libraries for `libubus`,
+`libubox`, and `blobmsg_json`. The files under `package/` and `luci/` are OpenWrt
+package recipes; register those recipe directories in an OpenWrt build tree and
+build `wanguard` and `luci-app-wanguard` through its package menu.
 
 ## Configuration and API
 
