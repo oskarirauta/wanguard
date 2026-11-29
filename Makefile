@@ -19,7 +19,7 @@ $(shell mkdir -p $(OBJS_DIR))
 
 $(OBJS_DIR)/main.o: src/main.cpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
-$(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp src/recovery.hpp src/lifecycle.hpp
+$(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp src/recovery.hpp src/lifecycle.hpp src/startup.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 $(OBJS_DIR)/probes.o: src/probes.cpp src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
@@ -41,15 +41,19 @@ $(OBJS_DIR)/neighbor-test: tests/neighbor.cpp src/neighbor.cpp src/neighbor.hpp
 $(OBJS_DIR)/lifecycle-test: tests/lifecycle.cpp src/lifecycle.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
 
+$(OBJS_DIR)/startup-test: tests/startup.cpp src/startup.hpp
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
+
 $(OBJS_DIR)/probes-test: tests/probes.cpp src/probes.cpp src/probes.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/probes.cpp src/probes.cpp
 
-test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-test $(OBJS_DIR)/neighbor-test $(OBJS_DIR)/lifecycle-test
+test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-test $(OBJS_DIR)/neighbor-test $(OBJS_DIR)/lifecycle-test $(OBJS_DIR)/startup-test
 	$(OBJS_DIR)/diagnosis-test
 	$(OBJS_DIR)/probes-test
 	$(OBJS_DIR)/recovery-test
 	$(OBJS_DIR)/neighbor-test
 	$(OBJS_DIR)/lifecycle-test
+	$(OBJS_DIR)/startup-test
 
 clean:
 	rm -rf $(OBJS_DIR) wanguardd

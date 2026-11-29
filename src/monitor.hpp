@@ -2,6 +2,7 @@
 #include <deque>
 #include <string>
 #include <chrono>
+#include <ctime>
 #include <cstdint>
 #include <future>
 #include "json.hpp"
@@ -9,10 +10,11 @@
 #include "diagnosis.hpp"
 #include "recovery.hpp"
 #include "lifecycle.hpp"
+#include "startup.hpp"
 
 class Monitor {
 public:
-    Monitor();
+    Monitor(std::chrono::steady_clock::time_point process_started, std::time_t wall_started);
     void tick();
     JSON status() const;
     JSON history() const;
@@ -21,7 +23,7 @@ public:
 private:
     struct Config {
         std::string wan = "wan";
-        int interval = 10, fail_count = 3, recover_count = 2, timeout = 2;
+        int interval = 10, fail_count = 3, recover_count = 2, timeout = 2, startup_grace = 120;
         int history_size = 100, min_outage = 120, max_attempts = 1, cooldown = 1800, verify_timeout = 180;
         bool enabled = true, alert = false, recover_dns = false;
         std::string recovery = "none", dns_name = "example.com";
@@ -38,6 +40,7 @@ private:
     static ProbeSnapshot collect(const JSON& wan_status, const Config& config);
     void apply(const ProbeSnapshot& result);
     std::chrono::steady_clock::time_point started, outage_started, last_recovery;
+    std::time_t wall_started = 0;
     std::deque<JSON> events;
     JSON checks;
     std::string diagnosis = "starting";
@@ -57,6 +60,7 @@ private:
     std::string previous_device;
     bool have_previous_counters = false;
     bool worker_active = false, status_pending = false;
+    bool first_check_completed = false;
     bool recovery_call_pending = false;
     std::future<ProbeSnapshot> worker;
     unsigned long config_generation = 0, worker_generation = 0;

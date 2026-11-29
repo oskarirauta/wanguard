@@ -39,7 +39,14 @@ JSON probe_json(const std::string& method,const std::string& target,const std::s
 }
 }
 
-Monitor::Monitor(): started(std::chrono::steady_clock::now()), last_recovery(started-std::chrono::hours(24)), next_check(started), previous_metrics(started), last_heartbeat(started) { reload(); }
+Monitor::Monitor(std::chrono::steady_clock::time_point process_started,std::time_t process_wall_started):
+	started(process_started), last_recovery(started-std::chrono::hours(24)), wall_started(process_wall_started),
+	next_check(started), previous_metrics(started), last_heartbeat(started) {
+	reload();
+	next_check=started+std::chrono::seconds(cfg.startup_grace);
+	checks=JSON::Object();
+	event("monitor_starting","started_at="+std::to_string((long long)wall_started)+"; startup_grace_seconds="+std::to_string(cfg.startup_grace));
+}
 void Monitor::reload() {
     bool was_enabled=cfg.enabled;
     ++config_generation;
@@ -51,6 +58,7 @@ void Monitor::reload() {
         cfg.fail_count=std::clamp((int)number(option(p,"monitor","main","failure_threshold","3"),3),1,20);
         cfg.recover_count=std::clamp((int)number(option(p,"monitor","main","recovery_threshold","2"),2),1,20);
         cfg.timeout=std::clamp((int)number(option(p,"monitor","main","timeout","2"),2),1,30);
+        cfg.startup_grace=std::clamp((int)number(option(p,"monitor","main","startup_grace","120"),120),0,1800);
         cfg.history_size=std::clamp((int)number(option(p,"history","limits","max_events","100"),100),10,1000);
         cfg.enabled=option(p,"monitor","main","enabled","1")!="0";
         cfg.alert=option(p,"alert","local","pcspeaker","0")=="1";
@@ -65,6 +73,7 @@ void Monitor::reload() {
         cfg.local_dns_server=option(p,"monitor","main","local_dns_server",cfg.local_dns_server);
         cfg.dns_servers=option(p,"monitor","main","dns_servers",cfg.dns_servers);
         cfg.recover_dns=option(p,"recovery","policy","on_dns_failure","0")=="1";
+        if(!first_check_completed) next_check=started+std::chrono::seconds(cfg.startup_grace);
         if(was_enabled && !cfg.enabled) {
             if(outage) event("monitor_disabled",diagnosis);
             outage=false; failures=0; successes=0; sound(false);
@@ -76,6 +85,7 @@ void Monitor::reload() {
 }
 int Monitor::interval() const {
 	if(!cfg.enabled) return 1000;
+	if(startup_grace_remaining_seconds(started,std::chrono::steady_clock::now(),cfg.startup_grace)>0) return 1000;
 	if(status_pending || worker_active || recovery_call_pending || recovery_machine.phase()==RecoveryPhase::waiting_up) return 100;
 	auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(next_check-std::chrono::steady_clock::now()).count();
 	return (int)std::clamp<long long>(ms,100,1000);
@@ -165,6 +175,7 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 	return out;
 }
 void Monitor::apply(const ProbeSnapshot& result) {
+	first_check_completed=true;
 	diagnosis=result.diagnosis.code; diagnosis_reason=result.diagnosis.reason;
 	diagnosis_confidence=result.diagnosis.confidence; diagnosis_conclusive=result.diagnosis.conclusive;
 	connectivity_lost=result.diagnosis.connectivity_lost; dns_problem=result.diagnosis.dns_problem;
@@ -272,6 +283,7 @@ void Monitor::tick() {
 		});
 	}
 	if(!cfg.enabled) return;
+	if(startup_grace_remaining_seconds(started,std::chrono::steady_clock::now(),cfg.startup_grace)>0) return;
 	if(!worker_active && !status_pending && std::chrono::steady_clock::now()>=next_check) {
 		status_pending=true;
 		const auto generation=config_generation;
@@ -301,7 +313,13 @@ void Monitor::tick() {
 JSON Monitor::status() const {
     JSON j; j["state"]=diagnosis; j["reason"]=diagnosis_reason; j["outage"]=outage; j["checks"]=checks;
     j["confidence"]=diagnosis_confidence; j["conclusive"]=diagnosis_conclusive;
-    j["uptime_seconds"]=(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-started).count();
+    auto now=std::chrono::steady_clock::now();
+	int grace_remaining=startup_grace_remaining_seconds(started,now,cfg.startup_grace);
+    j["started_at"]=(long long)wall_started;
+    j["startup_grace_seconds"]=cfg.startup_grace;
+	j["startup_grace_remaining_seconds"]=grace_remaining;
+	j["startup_grace_active"]=grace_remaining>0;
+    j["uptime_seconds"]=(long long)std::chrono::duration_cast<std::chrono::seconds>(now-started).count();
     j["outage_seconds"]=outage?(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-outage_started).count():0;
     j["interface"]=cfg.wan; j["recovery_action"]=cfg.recovery;
     j["connectivity_lost"]=connectivity_lost; j["dns_problem"]=dns_problem;

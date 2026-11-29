@@ -6,7 +6,12 @@ action disabled.
 
 ## Runtime
 
-- `wanguardd` is a C++17 procd service and the only owner of monitoring state.
+- `wanguardd` is a C++20 procd service and the only owner of monitoring state.
+- At process startup it records wall-clock start time and waits through the
+  configured soft-start grace (120 seconds by default) before requesting WAN
+  status or sending probes. This lets OpenWrt establish the link without
+  Wanguard probe or recovery traffic competing during boot. Set the UCI value
+  to zero to disable the delay.
 - netifd/ubus supplies the configured logical WAN interface state. Probe targets
   are user-configurable; no gateway or interface address is compiled in.
 - A diagnosis combines netifd link/protocol state, lease/address/default route, gateway reachability,
@@ -107,9 +112,9 @@ keeps the uloop responsive during probe timeouts.
 
 ## Initial UCI policy
 
-`monitor`: enabled, WAN logical interface (`wan` default), interval, failure and
-recovery thresholds, probe timeout, ping targets, DNS name, local DNS server,
-and external DNS targets.
+`monitor`: enabled, WAN logical interface (`wan` default), soft-start grace,
+interval, failure and recovery thresholds, probe timeout, ping targets, DNS
+name, local DNS server, and external DNS targets.
 `recovery`: action (`none` default, `ifdown_ifup`, `reboot`), minimum outage,
 maximum attempts, cooldown, verification timeout, and whether DNS-only failures
 may trigger recovery.

@@ -13,10 +13,13 @@ function statusPanel(status) {
 	var confidenceText = confidence === 'confirmed' ? _('Confirmed by available evidence') :
 		confidence === 'partial' ? _('Partial: some checks were unavailable') : _('Inconclusive: available checks cannot establish WAN state');
 	var state = status.state || 'starting';
+	var startedAt = status.started_at ? new Date(status.started_at * 1000).toLocaleString() : _('Unknown');
 	var facts = status.checks || {};
 	var evidence = E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(facts, null, 2));
 	return E('div', { 'class': 'cbi-section' }, [
 		E('h3', {}, _('Current diagnosis')),
+		E('p', {}, [E('strong', {}, _('Daemon started: ')), startedAt]),
+		E('p', {}, [E('strong', {}, _('Soft start: ')), status.startup_grace_active ? _('Active, %d seconds remaining').format(status.startup_grace_remaining_seconds) : _('Complete')]),
 		E('p', {}, [E('strong', {}, _('State: ')), state]),
 		E('p', {}, [E('strong', {}, _('Confidence: ')), confidenceText]),
 		E('p', {}, status.reason || _('Waiting for the first check')),
@@ -35,7 +38,7 @@ return view.extend({
 		var m = new form.Map('wanguard', _('WAN connection monitor'));
 		var s = m.section(form.TypedSection, 'monitor', _('Monitoring'));
 		s.anonymous = true;
-		[['enabled',_('Enabled'),form.Flag],['interface',_('Logical WAN interface'),form.Value],['interval',_('Check interval (seconds)'),form.Value],['failure_threshold',_('Failures to confirm outage'),form.Value],['recovery_threshold',_('Successes to confirm recovery'),form.Value],['timeout',_('Probe timeout (seconds)'),form.Value],['ping_targets',_('Independent ping targets (space separated)'),form.Value],['dns_name',_('DNS test name'),form.Value],['local_dns_server',_('Local DNS server'),form.Value],['dns_servers',_('External DNS servers (space separated)'),form.Value]].forEach(function(x) { var o=s.option(x[2],x[0],x[1]); if (x[0] === 'interval') o.datatype='range(2,3600)'; else if (x[0] === 'timeout') o.datatype='range(1,30)'; else if (['failure_threshold','recovery_threshold'].indexOf(x[0]) >= 0) o.datatype='range(1,20)'; });
+		[['enabled',_('Enabled'),form.Flag],['interface',_('Logical WAN interface'),form.Value],['startup_grace',_('Soft start grace period (seconds)'),form.Value],['interval',_('Check interval (seconds)'),form.Value],['failure_threshold',_('Failures to confirm outage'),form.Value],['recovery_threshold',_('Successes to confirm recovery'),form.Value],['timeout',_('Probe timeout (seconds)'),form.Value],['ping_targets',_('Independent ping targets (space separated)'),form.Value],['dns_name',_('DNS test name'),form.Value],['local_dns_server',_('Local DNS server'),form.Value],['dns_servers',_('External DNS servers (space separated)'),form.Value]].forEach(function(x) { var o=s.option(x[2],x[0],x[1]); if (x[0] === 'interval') o.datatype='range(2,3600)'; else if (x[0] === 'startup_grace') o.datatype='range(0,1800)'; else if (x[0] === 'timeout') o.datatype='range(1,30)'; else if (['failure_threshold','recovery_threshold'].indexOf(x[0]) >= 0) o.datatype='range(1,20)'; });
 		var r=m.section(form.TypedSection,'recovery',_('Recovery policy')); r.anonymous=true;
 		var a=r.option(form.ListValue,'action',_('Action')); a.value('none',_('Monitor only')); a.value('ifdown_ifup',_('Restart WAN interface')); a.value('reboot',_('Reboot router'));
 		r.option(form.Flag,'on_dns_failure',_('Allow recovery actions for DNS-only failures'));
