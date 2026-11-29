@@ -58,6 +58,7 @@ void Monitor::reload() {
         cfg.min_outage=std::clamp((int)number(option(p,"recovery","policy","minimum_outage","120"),120),30,86400);
         cfg.max_attempts=std::clamp((int)number(option(p,"recovery","policy","max_attempts","1"),1),0,10);
         cfg.cooldown=std::clamp((int)number(option(p,"recovery","policy","cooldown","1800"),1800),60,86400);
+        cfg.verify_timeout=std::clamp((int)number(option(p,"recovery","policy","verification_timeout","180"),180),30,900);
         cfg.dns_name=option(p,"monitor","main","dns_name",cfg.dns_name);
         cfg.ping_targets=option(p,"monitor","main","ping_targets",cfg.ping_targets);
         cfg.local_dns_server=option(p,"monitor","main","local_dns_server",cfg.local_dns_server);
@@ -74,7 +75,7 @@ void Monitor::reload() {
 }
 int Monitor::interval() const {
 	if(!cfg.enabled) return 1000;
-	if(status_pending || worker_active || recovery_call_pending || recovery_phase=="waiting_up") return 100;
+	if(status_pending || worker_active || recovery_call_pending || recovery_machine.phase()==RecoveryPhase::waiting_up) return 100;
 	auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(next_check-std::chrono::steady_clock::now()).count();
 	return (int)std::clamp<long long>(ms,100,1000);
 }
@@ -185,30 +186,47 @@ void Monitor::apply(const ProbeSnapshot& result) {
 			else syslog::warning["wanguard"] << "WAN DNS degradation: " << diagnosis << ": " << diagnosis_reason << std::endl;
 		}
 	}
-    else { ++successes; failures=0; if(outage && successes>=cfg.recover_count) { outage=false; ++recoveries; sound(false); event("outage_recovered",diagnosis); if(recovery_phase=="verifying") event("recovery_verified",cfg.recovery); recovery_phase="idle"; } }
-    bool action_allowed=connectivity_lost || (dns_problem && cfg.recover_dns);
-	if(outage && action_allowed && recovery_phase=="idle" && !recovery_call_pending && cfg.recovery!="none" && recovery_attempts<cfg.max_attempts) {
-        auto now=std::chrono::steady_clock::now();
-        if(std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count()>=cfg.min_outage && std::chrono::duration_cast<std::chrono::seconds>(now-last_recovery).count()>=cfg.cooldown) {
-			++recovery_attempts; last_recovery=now; event("recovery_started",cfg.recovery);
-			recovery_call_pending=true;
-			if(cfg.recovery=="ifdown_ifup") {
-				recovery_phase="requesting_down";
-				recovery_interface=cfg.wan;
-				bus->call_async("network.interface."+recovery_interface,"down",JSON(),[this](const JSON&,bool ok) {
-					recovery_call_pending=false;
-					if(ok) { recovery_phase="waiting_up"; recovery_phase_started=std::chrono::steady_clock::now(); }
-					else { recovery_phase="idle"; event("recovery_failed","netifd down request failed"); }
-				});
-			} else if(cfg.recovery=="reboot") {
-				recovery_phase="requesting_reboot";
-				bus->call_async("system","reboot",JSON(),[this](const JSON&,bool ok) {
-					recovery_call_pending=false;
-					recovery_phase="idle";
-					if(ok) event("reboot_requested","system.reboot");
-					else { event("recovery_failed","system reboot request failed"); syslog::error["wanguard"] << "System reboot request failed" << std::endl; }
-				});
-			}
+	else {
+		++successes; failures=0;
+		if(successes>=cfg.recover_count && recovery_machine.observe(true,true)==RecoveryResult::verified)
+			event("recovery_verified",active_recovery_action);
+		if(outage && successes>=cfg.recover_count) {
+			outage=false; ++recoveries; sound(false); event("outage_recovered",diagnosis);
+		}
+	}
+	if(bad && recovery_machine.phase()==RecoveryPhase::verifying &&
+	   recovery_machine.observe(true,false)==RecoveryResult::failed)
+		event("recovery_verification_failed",diagnosis+": "+diagnosis_reason);
+	auto now=std::chrono::steady_clock::now();
+	RecoveryGates gates;
+	gates.enabled=cfg.enabled; gates.outage=outage; gates.conclusive=result.diagnosis.conclusive;
+	gates.connectivity_lost=connectivity_lost; gates.dns_problem=dns_problem; gates.allow_dns_recovery=cfg.recover_dns;
+	gates.call_pending=recovery_call_pending; gates.action=cfg.recovery; gates.phase=recovery_machine.phase();
+	gates.attempts=recovery_machine.attempts(); gates.maximum_attempts=cfg.max_attempts;
+	gates.minimum_outage_elapsed=std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count()>=cfg.min_outage;
+	gates.cooldown_elapsed=std::chrono::duration_cast<std::chrono::seconds>(now-last_recovery).count()>=cfg.cooldown;
+	if(recovery_allowed(gates) && recovery_machine.begin(cfg.recovery)) {
+		last_recovery=now; active_recovery_action=cfg.recovery; event("recovery_started",cfg.recovery);
+		recovery_call_pending=true;
+		if(cfg.recovery=="ifdown_ifup") {
+			recovery_interface=cfg.wan;
+			bus->call_async("network.interface."+recovery_interface,"down",JSON(),[this](const JSON&,bool ok) {
+				recovery_call_pending=false;
+				if(recovery_machine.down_complete(ok)==RecoveryResult::failed) {
+					event("recovery_failed","netifd down request failed");
+					syslog::error["wanguard"] << "WAN recovery down request failed" << std::endl;
+				} else recovery_phase_started=std::chrono::steady_clock::now();
+			});
+		} else if(cfg.recovery=="reboot") {
+			bus->call_async("system","reboot",JSON(),[this](const JSON&,bool ok) {
+				recovery_call_pending=false;
+				RecoveryResult result=recovery_machine.reboot_complete(ok);
+				if(result==RecoveryResult::requested) event("reboot_requested","system.reboot");
+				else if(result==RecoveryResult::failed) {
+					event("recovery_failed","system reboot request failed");
+					syslog::error["wanguard"] << "System reboot request failed" << std::endl;
+				}
+			});
 		}
 	}
 	next_check=metric_now+std::chrono::seconds(cfg.interval);
@@ -219,14 +237,19 @@ void Monitor::tick() {
 		catch(const std::exception& e) { event("probe_worker_failed",e.what()); }
 		worker_active=false;
 	}
-	if(!cfg.enabled && recovery_phase!="waiting_up") return;
-	if(recovery_phase=="waiting_up" && !recovery_call_pending && std::chrono::steady_clock::now()-recovery_phase_started>=std::chrono::seconds(2)) {
-		recovery_phase="requesting_up"; recovery_call_pending=true;
+	if(recovery_machine.phase()==RecoveryPhase::verifying &&
+	   std::chrono::steady_clock::now()-recovery_phase_started>=std::chrono::seconds(cfg.verify_timeout)) {
+		if(recovery_machine.verification_timeout()==RecoveryResult::inconclusive)
+			event("recovery_verification_timeout","WAN state was not confirmed within "+std::to_string(cfg.verify_timeout)+" seconds.");
+	}
+	if(!cfg.enabled && recovery_machine.phase()!=RecoveryPhase::waiting_up) return;
+	if(recovery_machine.phase()==RecoveryPhase::waiting_up && !recovery_call_pending && std::chrono::steady_clock::now()-recovery_phase_started>=std::chrono::seconds(2)) {
+		recovery_machine.begin_up(); recovery_call_pending=true;
 		std::string interface=recovery_interface;
 		bus->call_async("network.interface."+interface,"up",JSON(),[this,interface](const JSON&,bool ok) {
 			recovery_call_pending=false;
-			if(ok) { recovery_phase=cfg.enabled?"verifying":"idle"; event("recovery_interface_up_requested",interface); }
-			else { recovery_phase="idle"; event("recovery_failed","netifd up request failed"); syslog::error["wanguard"] << "WAN recovery up request failed" << std::endl; }
+			if(recovery_machine.up_complete(ok)==RecoveryResult::failed) { event("recovery_failed","netifd up request failed"); syslog::error["wanguard"] << "WAN recovery up request failed" << std::endl; }
+			else { recovery_phase_started=std::chrono::steady_clock::now(); event("recovery_interface_up_requested",interface); }
 		});
 	}
 	if(!cfg.enabled) return;
@@ -263,9 +286,9 @@ JSON Monitor::status() const {
     j["outage_seconds"]=outage?(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-outage_started).count():0;
     j["interface"]=cfg.wan; j["recovery_action"]=cfg.recovery;
     j["connectivity_lost"]=connectivity_lost; j["dns_problem"]=dns_problem;
-    j["recovery_phase"]=recovery_phase;
+    j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());
     j["check_in_progress"]=status_pending || worker_active;
     j["rx_bps"]=checks["rx_bps"]; j["tx_bps"]=checks["tx_bps"];
-    j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_attempts; return j;
+    j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_machine.attempts(); return j;
 }
 JSON Monitor::history() const { std::vector<JSON> a; for(const auto& e:events) a.push_back(e); return JSON(a); }

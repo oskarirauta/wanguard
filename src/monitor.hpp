@@ -7,6 +7,7 @@
 #include "json.hpp"
 #include "probes.hpp"
 #include "diagnosis.hpp"
+#include "recovery.hpp"
 
 class Monitor {
 public:
@@ -20,7 +21,7 @@ private:
     struct Config {
         std::string wan = "wan";
         int interval = 10, fail_count = 3, recover_count = 2, timeout = 2;
-        int history_size = 100, min_outage = 120, max_attempts = 1, cooldown = 1800;
+        int history_size = 100, min_outage = 120, max_attempts = 1, cooldown = 1800, verify_timeout = 180;
         bool enabled = true, alert = false, recover_dns = false;
         std::string recovery = "none", dns_name = "example.com";
         std::string ping_targets = "1.1.1.1 8.8.8.8";
@@ -45,8 +46,8 @@ private:
     bool outage = false;
     bool connectivity_lost = false, dns_problem = false;
     int failures = 0, successes = 0, recoveries = 0, outages = 0;
-    int recovery_attempts = 0;
-    std::string recovery_phase = "idle";
+    RecoveryMachine recovery_machine;
+    std::string active_recovery_action;
     std::chrono::steady_clock::time_point recovery_phase_started;
     std::string previous_diagnosis = "starting";
     uint64_t previous_rx_bytes = 0, previous_tx_bytes = 0;

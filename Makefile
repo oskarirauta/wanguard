@@ -19,7 +19,7 @@ $(shell mkdir -p $(OBJS_DIR))
 
 $(OBJS_DIR)/main.o: src/main.cpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
-$(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp
+$(OBJS_DIR)/monitor.o: src/monitor.cpp src/monitor.hpp src/recovery.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 $(OBJS_DIR)/probes.o: src/probes.cpp src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
@@ -30,12 +30,16 @@ wanguardd: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $
 $(OBJS_DIR)/diagnosis-test: tests/diagnosis.cpp src/diagnosis.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
 
+$(OBJS_DIR)/recovery-test: tests/recovery.cpp src/recovery.hpp
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
+
 $(OBJS_DIR)/probes-test: tests/probes.cpp src/probes.cpp src/probes.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/probes.cpp src/probes.cpp
 
-test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test
+test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-test
 	$(OBJS_DIR)/diagnosis-test
 	$(OBJS_DIR)/probes-test
+	$(OBJS_DIR)/recovery-test
 
 clean:
 	rm -rf $(OBJS_DIR) wanguardd

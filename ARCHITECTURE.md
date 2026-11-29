@@ -16,6 +16,11 @@ action disabled.
 - Recovery is a bounded state machine: observe, confirm, wait/cooldown, perform
   at most the configured action, then verify. The default action is `none`.
   Network-interface restart and device reboot require explicit configuration.
+  Restart always proceeds through `down`, a short wait, and `up`, even if
+  monitoring is disabled or service appears to return during the restart. A
+  conclusive failed verification returns the state machine to idle for a
+  cooldown-governed retry; inconclusive verification waits up to the configured
+  timeout and never triggers a retry by itself.
 - Optional pc-speaker alerting is only enabled when configured. It is a local
   alert channel, separate from diagnosis and recovery.
 - ubus interface status and recovery calls use asynchronous requests. Native
@@ -50,9 +55,10 @@ state-change events copy that check snapshot into history. Current checks are:
 
 Link/interface/address/route failure or simultaneous failure of upstream ICMP
 and all external DNS probes is a connectivity outage. If DNS succeeds while
-ICMP fails, the monitor reports `icmp_filtered` and does not trigger WAN
+ICMP fails, the monitor reports `upstream_icmp_unresponsive` and does not trigger WAN
 recovery. A failed gateway ping does not imply an outage when upstream probes
-work; it is reported as `gateway_icmp_filtered`. DNS-only failures are recorded
+work; it is reported as `gateway_icmp_unresponsive`. These labels report the
+measurement without presuming ICMP filtering as the cause. DNS-only failures are recorded
 and can alarm, but recovery for them is separately opt-in
 (`recovery.policy.on_dns_failure`, off by default).
 
@@ -70,11 +76,11 @@ outage or recovery.
 | Carrier down, interface down, no IPv4, or no default route | Specific structural failure (`physical_link_down`, `interface_down`, `no_ipv4`, `no_default_route`) | Yes | Confirmed |
 | All upstream ICMP and external DNS probes unavailable | `probe_unavailable` (or gateway-only result if gateway ICMP ran) | No | Inconclusive |
 | Upstream ICMP and every external DNS server were available and failed | `gateway_unreachable` only when gateway ICMP also ran and failed; otherwise `upstream_unreachable` | Yes | Confirmed |
-| Upstream ICMP unavailable or fails while external DNS works | `icmp_probe_unavailable`, `icmp_unconfirmed`, or `icmp_filtered` according to availability | No | Partial or inconclusive |
+| Upstream ICMP unavailable or fails while external DNS works | `icmp_probe_unavailable`, `icmp_unconfirmed`, or `upstream_icmp_unresponsive` according to availability | No | Partial or inconclusive |
 | Upstream ICMP works while all external DNS servers fail | `external_dns_failure` | No; DNS degradation | Confirmed |
 | External DNS works while local DNS fails | `local_dns_failure` | No; local DNS degradation | Confirmed |
 | External DNS works while local DNS probe cannot run | `local_dns_probe_unavailable` | No | Partial |
-| Gateway ICMP fails while upstream ICMP and DNS work | `gateway_icmp_filtered` | No | Confirmed |
+| Gateway ICMP fails while upstream ICMP and DNS work | `gateway_icmp_unresponsive` | No | Confirmed |
 
 The `status` ubus response exposes `confidence`, `conclusive`, and the raw
 `checks` evidence used for the current diagnosis. LuCI presents the diagnosis
@@ -96,8 +102,24 @@ keeps the uloop responsive during probe timeouts.
 recovery thresholds, probe timeout, ping targets, DNS name, local DNS server,
 and external DNS targets.
 `recovery`: action (`none` default, `ifdown_ifup`, `reboot`), minimum outage,
-maximum attempts, cooldown, and whether DNS-only failures may trigger recovery.
+maximum attempts, cooldown, verification timeout, and whether DNS-only failures
+may trigger recovery.
 `history`: bounded in-memory event count. `alert`: optional pc-speaker enable.
+
+## Follow-up diagnostic work
+
+The first implementation stays focused on reliable IPv4 diagnosis. Candidate
+increments, in priority order, are:
+
+1. Read the configured gateway's rtnetlink neighbor state and record it as
+   evidence only; it must not independently trigger recovery.
+2. Distinguish startup acquisition (`initial_connectivity_failure` and
+   `connectivity_established`) from loss and restoration after a connection was
+   established.
+3. Summarize outage spacing and variability after enough events exist; report
+   periodicity as an observation without guessing a root cause.
+4. Add optional bounded persistence for meaningful events, with a UCI path so
+   users can choose RAM or persistent storage.
 
 Every setting is validated and clamped to safe limits. Unknown or invalid
 recovery actions resolve to `none`; there is no implicit escalation to reboot.

@@ -70,8 +70,8 @@ int main() {
 		{ "DNS fails while ICMP works", []{ auto f=healthy_base(); f.external_dns=false; return f; }(), "external_dns_failure", false, true, "confirmed" },
 		{ "local DNS fails while external DNS works", local_dns_fail, "local_dns_failure", false, true, "confirmed" },
 		{ "local DNS test unavailable", local_dns_unavailable, "local_dns_probe_unavailable", false, false, "partial" },
-		{ "upstream ICMP blocked while DNS works", icmp_blocked, "icmp_filtered", false, false, "confirmed" },
-		{ "gateway ICMP blocked while upstream works", gateway_icmp_blocked, "gateway_icmp_filtered", false, false, "confirmed" },
+		{ "upstream ICMP unanswered while DNS works", icmp_blocked, "upstream_icmp_unresponsive", false, false, "confirmed" },
+		{ "gateway ICMP unanswered while upstream works", gateway_icmp_blocked, "gateway_icmp_unresponsive", false, false, "confirmed" },
 		{ "point-to-point route without a gateway", no_gateway, "upstream_unreachable", true, false, "confirmed" },
 		{ "healthy", healthy_base(), "healthy", false, false, "confirmed" }
 	};

@@ -69,9 +69,9 @@ inline Diagnosis classify_wan(const DiagnosisFacts& f) {
 	if (!f.upstream_probe_available && f.external_dns)
 		return { "icmp_probe_unavailable", "External DNS works, but upstream ICMP probes could not run.", false, false, true, "partial" };
 	if (f.external_dns && f.upstream_probe_available && !f.upstream_ping)
-		return { "icmp_filtered", "DNS works, but all configured upstream ICMP probes failed; ICMP filtering is likely.", false, false };
+		return { "upstream_icmp_unresponsive", "DNS works, but none of the configured upstream ICMP targets answered. Filtering, loss, or target-specific behavior may explain the result.", false, false };
 	if (f.external_dns && f.gateway_configured && f.gateway_probe_available && !f.gateway_ping)
-		return { "gateway_icmp_filtered", "Upstream probes and DNS work, but the gateway did not answer ICMP.", false, false };
+		return { "gateway_icmp_unresponsive", "Upstream probes and DNS work, but the gateway did not answer ICMP. This alone does not establish a gateway fault.", false, false };
 	if (f.external_dns)
 		return { "healthy", "WAN interface, route, upstream reachability, and DNS responded.", false, false };
 	return { "probe_unavailable", "The available probe results were insufficient to classify WAN reachability.", false, false, false, "inconclusive" };

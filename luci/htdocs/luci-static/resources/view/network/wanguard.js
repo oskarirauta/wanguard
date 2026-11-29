@@ -37,7 +37,7 @@ return view.extend({
 		var r=m.section(form.TypedSection,'recovery',_('Recovery policy')); r.anonymous=true;
 		var a=r.option(form.ListValue,'action',_('Action')); a.value('none',_('Monitor only')); a.value('ifdown_ifup',_('Restart WAN interface')); a.value('reboot',_('Reboot router'));
 		r.option(form.Flag,'on_dns_failure',_('Allow recovery actions for DNS-only failures'));
-		[['minimum_outage',_('Minimum outage before action'),30,86400],['max_attempts',_('Maximum attempts per process session'),0,10],['cooldown',_('Cooldown between actions'),60,86400]].forEach(function(x){var o=r.option(form.Value,x[0],x[1]);o.datatype='range('+x[2]+','+x[3]+')';});
+		[['minimum_outage',_('Minimum outage before action'),30,86400],['max_attempts',_('Maximum attempts per process session'),0,10],['cooldown',_('Cooldown between actions'),60,86400],['verification_timeout',_('Recovery verification timeout (seconds)'),30,900]].forEach(function(x){var o=r.option(form.Value,x[0],x[1]);o.datatype='range('+x[2]+','+x[3]+')';});
 		var al=m.section(form.TypedSection,'alert',_('Local alert')); al.anonymous=true; al.option(form.Flag,'pcspeaker',_('Use PC speaker when WAN outage is confirmed'));
 		var current=statusPanel(data[1]);
 		var history=E('div',{'class':'cbi-section'},[E('h3',{},_('Recent events')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},JSON.stringify(data[2].events||[],null,2))]);
