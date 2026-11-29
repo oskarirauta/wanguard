@@ -27,13 +27,19 @@ function latestEvent(events, types) {
 	return null;
 }
 
+function safeCall(call, fallback) {
+	return Promise.resolve().then(call).catch(function() {
+		return fallback;
+	});
+}
+
 return baseclass.extend({
 	title: _('Wanguard'),
 
 	load: function() {
 		return Promise.all([
-			L.resolveDefault(callWanguardStatus(), null),
-			L.resolveDefault(callWanguardHistory(), { events: [] })
+			safeCall(callWanguardStatus, null),
+			safeCall(callWanguardHistory, { events: [] })
 		]);
 	},
 

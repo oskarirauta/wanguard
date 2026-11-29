@@ -11,7 +11,19 @@ var callHistory = rpc.declare({ object: 'wanguard', method: 'history', expect: {
 var callPause = rpc.declare({ object: 'wanguard', method: 'pause', params: ['duration', 'reason'], expect: {} });
 var callResume = rpc.declare({ object: 'wanguard', method: 'resume', params: ['reason'], expect: {} });
 
+function safeCall(call, fallback) {
+	return Promise.resolve().then(call).catch(function() {
+		return fallback;
+	});
+}
+
 function statusPanel(status) {
+	if (!status)
+		return E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, _('Current diagnosis')),
+			E('p', {}, _('Wanguard daemon is unavailable. Start the service to view live status.'))
+		]);
+
 	var confidence = status.confidence || 'inconclusive';
 	var confidenceText = confidence === 'confirmed' ? _('Confirmed by available evidence') :
 		confidence === 'partial' ? _('Partial: some checks were unavailable') : _('Inconclusive: available checks cannot establish WAN state');
@@ -59,7 +71,7 @@ function statusPanel(status) {
 }
 
 return view.extend({
-	load: function() { return Promise.all([uci.load('wanguard'), callStatus(), callHistory()]); },
+	load: function() { return Promise.all([uci.load('wanguard'), safeCall(callStatus, null), safeCall(callHistory, { events: [] })]); },
 	render: function(data) {
 		var m = new form.Map('wanguard', _('WAN connection monitor'));
 		var s = m.section(form.TypedSection, 'monitor', _('Monitoring'));
@@ -82,14 +94,14 @@ return view.extend({
 			callResume('Resumed from LuCI').then(function(r){pauseMessage.textContent=r&&r.ok?_('Monitoring resumed'):r.error||_('Unable to resume monitoring');});
 		}},_('Resume monitoring'));
 		var pauseControls=E('div',{'class':'cbi-section'},[E('h3',{},_('Operational pause')),E('p',{},[_('Pause duration in seconds'),': ',pauseDuration,' ',_('0 means until manually resumed')]),E('p',{},[_('Reason'),': ',pauseReason]),pauseButton,resumeButton,' ',pauseMessage]);
-		function updatePauseControls(status){pauseButton.style.display=status.paused?'none':'';resumeButton.style.display=status.paused?'':'none';pauseDuration.disabled=!!status.paused;pauseReason.disabled=!!status.paused;}
+		function updatePauseControls(status){pauseButton.style.display=!status||status.paused?'none':'';resumeButton.style.display=status&&status.paused?'':'none';pauseButton.disabled=!status;resumeButton.disabled=!status;pauseDuration.disabled=!status||!!status.paused;pauseReason.disabled=!status||!!status.paused;pauseMessage.textContent=status?'':_('Wanguard daemon is unavailable');}
 		updatePauseControls(data[1]);
 		var history=E('div',{'class':'cbi-section'},[E('h3',{},_('Recent events')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},JSON.stringify(data[2].events||[],null,2))]);
 		var statusTab=E('div',{'data-tab':'status','data-tab-title':_('Status'),'data-tab-active':'true'},current);
 		var pauseTab=E('div',{'data-tab':'pause','data-tab-title':_('Pause')},pauseControls);
 		var historyTab=E('div',{'data-tab':'history','data-tab-title':_('Events')},history);
 		var settingsTab=E('div',{'data-tab':'settings','data-tab-title':_('Settings')});
-		poll.add(function(){return Promise.all([callStatus(),callHistory()]).then(function(v){statusTab.replaceChild(statusPanel(v[0]),current);current=statusTab.firstChild;updatePauseControls(v[0]);history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);});});
+		poll.add(function(){return Promise.all([safeCall(callStatus,null),safeCall(callHistory,{events:[]})]).then(function(v){statusTab.replaceChild(statusPanel(v[0]),current);current=statusTab.firstChild;updatePauseControls(v[0]);history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);});});
 		return m.render().then(function(settings){settingsTab.appendChild(settings);return E('div',{},[statusTab,pauseTab,historyTab,settingsTab]);});
 	}
 });
