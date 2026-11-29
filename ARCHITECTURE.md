@@ -56,9 +56,10 @@ work; it is reported as `gateway_icmp_filtered`. DNS-only failures are recorded
 and can alarm, but recovery for them is separately opt-in
 (`recovery.policy.on_dns_failure`, off by default).
 
-The current implementation probes IPv4 only. Probe target lists are capped,
-addresses and DNS names are validated in-process, and each result records
-its target, method, success, and elapsed milliseconds.
+Wanguard intentionally diagnoses the IPv4 WAN path only. Probe target lists
+are capped, IPv4 addresses and DNS names are validated in-process, and each
+result records its target, method, success, and elapsed milliseconds. IPv6 state
+does not affect the outage classification.
 
 No probe executable is required. The native socket probes run on a worker
 thread, while WAN status and recovery methods use ubus asynchronous calls; this
