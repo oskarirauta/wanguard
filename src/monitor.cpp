@@ -68,6 +68,7 @@ void Monitor::reload() {
             outage=false; failures=0; successes=0; sound(false);
             diagnosis="disabled";
             diagnosis_reason="Monitoring is disabled by UCI configuration.";
+			diagnosis_confidence="confirmed"; diagnosis_conclusive=true;
         }
     } catch(const std::exception& e) { logger::warning << "Cannot load UCI config: " << e.what() << std::endl; }
 }
@@ -87,6 +88,7 @@ void Monitor::sound(bool on) const {
 }
 void Monitor::event(const std::string& type,const std::string& detail) {
     JSON e; e["time"]=std::to_string((long long)time(nullptr)); e["type"]=type; e["diagnosis"]=diagnosis; e["detail"]=detail;
+	e["confidence"]=diagnosis_confidence; e["conclusive"]=diagnosis_conclusive;
     e["observations"]=checks;
     events.push_back(e); while(events.size()>(size_t)cfg.history_size) events.pop_front();
     logger::info["wanguard"] << type << ": " << detail << std::endl;
@@ -110,12 +112,12 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 		JSON routes=wan["route"];
 		for(size_t i=0;i<routes.size();++i) if(routes[i]["target"].to_string()=="0.0.0.0" &&
 			(routes[i]["mask"].to_string().empty() || routes[i]["mask"].to_string()=="0.0.0.0")) {
-			f.has_default_route=true; gateway=routes[i]["nexthop"].to_string(); break;
+			f.has_default_route=true; gateway=routes[i]["nexthop"].to_string(); f.gateway_configured=!gateway.empty(); break;
 		}
 	} catch(...) {}
 	s["interface_up"]=f.interface_up; s["ipv4_addresses"]=wan["ipv4-address"]; s["has_ipv4"]=f.has_ipv4;
 	s["physical_carrier_known"]=f.carrier_known; s["physical_carrier"]=f.carrier;
-	s["l3_device"]=device; s["gateway"]=gateway; s["has_default_route"]=f.has_default_route;
+	s["l3_device"]=device; s["gateway"]=gateway; s["gateway_configured"]=f.gateway_configured; s["has_default_route"]=f.has_default_route;
 	JSON ping_tests(std::vector<JSON>{}), dns_tests(std::vector<JSON>{});
 	if((!f.carrier_known || f.carrier) && f.interface_up && f.has_ipv4 && f.has_default_route && !device.empty()) {
 		ProbeResult gw;
@@ -140,7 +142,9 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 			JSON external_json=probe_json("dns_external",server,device,p); external_json["name"]=cfg.dns_name; dns_tests.append(external_json);
 		}
 	}
-	s["gateway_reachable"]=f.gateway_ping; s["upstream_reachable"]=f.upstream_ping;
+	s["gateway_probe_available"]=f.gateway_probe_available; s["gateway_reachable"]=f.gateway_ping;
+	s["upstream_probe_available"]=f.upstream_probe_available; s["upstream_reachable"]=f.upstream_ping;
+	s["local_dns_probe_available"]=f.local_dns_available; s["external_dns_probe_available"]=f.external_dns_available;
 	s["local_dns_resolves"]=f.local_dns; s["external_dns_resolves"]=f.external_dns;
 	s["ping_tests"]=ping_tests; s["dns_tests"]=dns_tests;
 	Diagnosis result=classify_wan(f);
@@ -150,6 +154,7 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 }
 void Monitor::apply(const ProbeSnapshot& result) {
 	diagnosis=result.diagnosis.code; diagnosis_reason=result.diagnosis.reason;
+	diagnosis_confidence=result.diagnosis.confidence; diagnosis_conclusive=result.diagnosis.conclusive;
 	connectivity_lost=result.diagnosis.connectivity_lost; dns_problem=result.diagnosis.dns_problem;
 	auto metric_now=std::chrono::steady_clock::now();
 	std::string device=result.checks["l3_device"].to_string();
@@ -253,6 +258,7 @@ void Monitor::tick() {
 }
 JSON Monitor::status() const {
     JSON j; j["state"]=diagnosis; j["reason"]=diagnosis_reason; j["outage"]=outage; j["checks"]=checks;
+    j["confidence"]=diagnosis_confidence; j["conclusive"]=diagnosis_conclusive;
     j["uptime_seconds"]=(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-started).count();
     j["outage_seconds"]=outage?(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-outage_started).count():0;
     j["interface"]=cfg.wan; j["recovery_action"]=cfg.recovery;

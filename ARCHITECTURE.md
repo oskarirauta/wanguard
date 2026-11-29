@@ -56,6 +56,31 @@ work; it is reported as `gateway_icmp_filtered`. DNS-only failures are recorded
 and can alarm, but recovery for them is separately opt-in
 (`recovery.policy.on_dns_failure`, off by default).
 
+### Classification table
+
+The classifier uses probe availability separately from probe success. A timeout
+is a failed measurement; a socket/setup error means that measurement could not
+be used. `confirmed` means the stated condition follows from available evidence,
+`partial` means WAN reachability is established but a diagnostic path is
+missing, and `inconclusive` means the monitor will not count the sample as an
+outage or recovery.
+
+| Observation | Diagnosis | Connectivity outage? | Confidence |
+| --- | --- | --- | --- |
+| Carrier down, interface down, no IPv4, or no default route | Specific structural failure (`physical_link_down`, `interface_down`, `no_ipv4`, `no_default_route`) | Yes | Confirmed |
+| All upstream ICMP and external DNS probes unavailable | `probe_unavailable` (or gateway-only result if gateway ICMP ran) | No | Inconclusive |
+| Upstream ICMP and every external DNS server were available and failed | `gateway_unreachable` only when gateway ICMP also ran and failed; otherwise `upstream_unreachable` | Yes | Confirmed |
+| Upstream ICMP unavailable or fails while external DNS works | `icmp_probe_unavailable`, `icmp_unconfirmed`, or `icmp_filtered` according to availability | No | Partial or inconclusive |
+| Upstream ICMP works while all external DNS servers fail | `external_dns_failure` | No; DNS degradation | Confirmed |
+| External DNS works while local DNS fails | `local_dns_failure` | No; local DNS degradation | Confirmed |
+| External DNS works while local DNS probe cannot run | `local_dns_probe_unavailable` | No | Partial |
+| Gateway ICMP fails while upstream ICMP and DNS work | `gateway_icmp_filtered` | No | Confirmed |
+
+The `status` ubus response exposes `confidence`, `conclusive`, and the raw
+`checks` evidence used for the current diagnosis. LuCI presents the diagnosis
+and confidence separately from its evidence so an unavailable probe cannot be
+mistaken for a failed probe.
+
 Wanguard intentionally diagnoses the IPv4 WAN path only. Probe target lists
 are capped, IPv4 addresses and DNS names are validated in-process, and each
 result records its target, method, success, and elapsed milliseconds. IPv6 state

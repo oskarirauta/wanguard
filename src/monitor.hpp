@@ -40,6 +40,8 @@ private:
     JSON checks;
     std::string diagnosis = "starting";
     std::string diagnosis_reason = "No completed check cycle yet.";
+    std::string diagnosis_confidence = "inconclusive";
+    bool diagnosis_conclusive = false;
     bool outage = false;
     bool connectivity_lost = false, dns_problem = false;
     int failures = 0, successes = 0, recoveries = 0, outages = 0;

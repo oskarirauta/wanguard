@@ -8,6 +8,25 @@
 var callStatus = rpc.declare({ object: 'wanguard', method: 'status', expect: {} });
 var callHistory = rpc.declare({ object: 'wanguard', method: 'history', expect: {} });
 
+function statusPanel(status) {
+	var confidence = status.confidence || 'inconclusive';
+	var confidenceText = confidence === 'confirmed' ? _('Confirmed by available evidence') :
+		confidence === 'partial' ? _('Partial: some checks were unavailable') : _('Inconclusive: available checks cannot establish WAN state');
+	var state = status.state || 'starting';
+	var facts = status.checks || {};
+	var evidence = E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(facts, null, 2));
+	return E('div', { 'class': 'cbi-section' }, [
+		E('h3', {}, _('Current diagnosis')),
+		E('p', {}, [E('strong', {}, _('State: ')), state]),
+		E('p', {}, [E('strong', {}, _('Confidence: ')), confidenceText]),
+		E('p', {}, status.reason || _('Waiting for the first check')),
+		E('p', {}, [E('strong', {}, _('Confirmed outage: ')), status.outage ? _('Yes') : _('No')]),
+		E('h4', {}, _('Observed evidence')),
+		evidence,
+		E('p', {}, [E('strong', {}, _('Recovery phase: ')), status.recovery_phase || 'idle'])
+	]);
+}
+
 return view.extend({
 	load: function() { return Promise.all([uci.load('wanguard'), callStatus(), callHistory()]); },
 	render: function(data) {
@@ -20,8 +39,10 @@ return view.extend({
 		r.option(form.Flag,'on_dns_failure',_('Allow recovery actions for DNS-only failures'));
 		[['minimum_outage',_('Minimum outage before action'),30,86400],['max_attempts',_('Maximum attempts per process session'),0,10],['cooldown',_('Cooldown between actions'),60,86400]].forEach(function(x){var o=r.option(form.Value,x[0],x[1]);o.datatype='range('+x[2]+','+x[3]+')';});
 		var al=m.section(form.TypedSection,'alert',_('Local alert')); al.anonymous=true; al.option(form.Flag,'pcspeaker',_('Use PC speaker when WAN outage is confirmed'));
-		var box=E('div',{'class':'cbi-section'},[E('h3',{},_('Current status')),E('pre',{},JSON.stringify(data[1],null,2)),E('h3',{},_('Recent events')),E('pre',{},JSON.stringify(data[2].events||[],null,2))]);
-		poll.add(function(){return Promise.all([callStatus(),callHistory()]).then(function(v){box.children[1].textContent=JSON.stringify(v[0],null,2);box.children[3].textContent=JSON.stringify(v[1].events||[],null,2);});});
+		var current=statusPanel(data[1]);
+		var history=E('div',{'class':'cbi-section'},[E('h3',{},_('Recent events')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},JSON.stringify(data[2].events||[],null,2))]);
+		var box=E('div',{},[current,history]);
+		poll.add(function(){return Promise.all([callStatus(),callHistory()]).then(function(v){box.replaceChild(statusPanel(v[0]),current);current=box.firstChild;history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);});});
 		return Promise.all([m.render(),box]).then(function(v){return E('div',{},[v[0],v[1]]);});
 	}
 });
