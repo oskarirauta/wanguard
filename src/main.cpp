@@ -74,6 +74,7 @@ int main(int argc,char** argv) {
         bus->add_object("wanguard", {
             { .name="status", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->status(); } },
             { .name="history", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r["events"]=monitor->history(); } },
+            { .name="arp_log", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->arp_log(); } },
             { .name="reload", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ std::string error;
                 const bool ok=monitor->reload(error);
                 r["ok"]=ok;

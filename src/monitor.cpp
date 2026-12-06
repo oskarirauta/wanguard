@@ -20,6 +20,7 @@
 #include <cerrno>
 #include <cstring>
 #include <cctype>
+#include <net/if.h>
 
 std::unique_ptr<ubus> bus;
 namespace {
@@ -73,6 +74,14 @@ const std::string& fallback_config() {
 		"\toption persistent_path ''\n"
 		"\toption persistent_max_events '500'\n"
 		"\toption persistent_max_bytes '262144'\n\n"
+		"config arp_keepalive 'keepalive'\n"
+		"\toption mode 'disabled'\n"
+		"\toption interval '5'\n"
+		"\toption automatic_hold '1800'\n"
+		"\toption log_level 'anomalies'\n"
+		"\toption log_path '/tmp/wanguard-arp.log'\n"
+		"\toption log_max_bytes '262144'\n"
+		"\toption slow_threshold_ms '250'\n\n"
 		"config alert 'local'\n"
 		"\toption pcspeaker '0'\n";
 	return value;
@@ -181,6 +190,15 @@ bool Monitor::reload(std::string& error) {
 		candidate.local_dns_server=option(p,"monitor","main","local_dns_server","127.0.0.1");
 		candidate.dns_servers=list_option(p,"monitor","main","dns_servers","1.1.1.1 8.8.8.8");
 		candidate.recover_dns=option(p,"recovery","policy","on_dns_failure","0")=="1";
+		candidate.arp_keepalive_mode=option(p,"arp_keepalive","keepalive","mode","disabled");
+		if(candidate.arp_keepalive_mode!="disabled" && candidate.arp_keepalive_mode!="automatic" && candidate.arp_keepalive_mode!="always") candidate.arp_keepalive_mode="disabled";
+		candidate.arp_keepalive_interval=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","interval","5"),5),1,3600);
+		candidate.arp_keepalive_hold=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","automatic_hold","1800"),1800),60,86400);
+		candidate.arp_keepalive_log_level=option(p,"arp_keepalive","keepalive","log_level","anomalies");
+		if(candidate.arp_keepalive_log_level!="off" && candidate.arp_keepalive_log_level!="anomalies" && candidate.arp_keepalive_log_level!="full") candidate.arp_keepalive_log_level="anomalies";
+		candidate.arp_keepalive_log_path=option(p,"arp_keepalive","keepalive","log_path","/tmp/wanguard-arp.log");
+		candidate.arp_keepalive_log_bytes=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","log_max_bytes","262144"),262144),8192,1048576);
+		candidate.arp_keepalive_slow_ms=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","slow_threshold_ms","250"),250),10,10000);
 	} catch(const std::exception& e) {
 		error=e.what();
 		logger::warning << "Cannot load UCI config: " << error << std::endl;
@@ -209,6 +227,7 @@ bool Monitor::reload(std::string& error) {
 		if(changed_interface) {
 			connectivity_lifecycle.change_interface();
 			connectivity_loss_times_ms.clear();
+			diagnostic_outages.reset();
 			recovery_machine.end_outage();
 		} else {
 			connectivity_lifecycle.suspend();
@@ -244,6 +263,7 @@ bool Monitor::reload(std::string& error) {
 	return true;
 }
 int Monitor::interval() const {
+	if(arp_keepalive.active()) return 50;
 	if(stop_signal || recovery_call_pending || recovery_machine.phase()==RecoveryPhase::waiting_up) return 100;
 	if(!cfg.enabled) return 1000;
 	if(paused) {
@@ -255,6 +275,53 @@ int Monitor::interval() const {
 	if(status_pending || worker_active || recovery_call_pending || recovery_machine.phase()==RecoveryPhase::waiting_up) return 100;
 	auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(next_check-std::chrono::steady_clock::now()).count();
 	return (int)std::clamp<long long>(ms,100,1000);
+}
+
+void Monitor::update_arp_from_status(const JSON& status, bool trigger, const JSON& original) {
+	std::string device, gateway, source, neighbor_mac;
+	bool up=false, has_carrier=true, carrier_known=false;
+	JSON addresses, routes;
+	try {
+		if(status.contains("ipv4_addresses")) {
+			device=status["l3_device"].to_string(); addresses=status["ipv4_addresses"]; routes=status["netifd_routes"];
+			up=status["interface_up"].to_bool();
+			carrier_known=status["physical_carrier_known"].to_bool(); has_carrier=status["physical_carrier"].to_bool();
+			if(status["gateway_neighbor"].contains("mac")) neighbor_mac=status["gateway_neighbor"]["mac"].to_string();
+		} else {
+			device=status["l3_device"].to_string(); addresses=status["ipv4-address"]; routes=status["route"];
+			up=status["up"].to_bool();
+			if(!device.empty() && device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")==std::string::npos) {
+				std::ifstream carrier_file("/sys/class/net/"+device+"/carrier"); int value=1;
+				if(carrier_file>>value) { carrier_known=true; has_carrier=value==1; }
+			}
+		}
+		if(addresses.type()==JSON::ARRAY && addresses.size()) source=addresses[0]["address"].to_string();
+		for(size_t i=0;i<routes.size();++i) if(is_ipv4_default_route(routes[i]["target"].to_string(),routes[i]["mask"].to_string())) {
+			gateway=routes[i]["nexthop"].to_string(); break;
+		}
+	} catch(...) { device.clear(); source.clear(); gateway.clear(); }
+	bool ethernet=false;
+	if(!device.empty() && device.size()<IFNAMSIZ && device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")==std::string::npos) {
+		std::ifstream type_file("/sys/class/net/"+device+"/type");
+		int hardware_type=0;
+		if(type_file>>hardware_type) ethernet=hardware_type==1; // ARPHRD_ETHER
+	}
+	const bool eligible=up && ethernet && (!carrier_known || has_carrier) && !device.empty() && !source.empty() && !gateway.empty();
+	if(neighbor_mac.empty() && eligible) {
+		auto neighbor=query_ipv4_neighbor(gateway,device);
+		if(neighbor.found) neighbor_mac=neighbor.mac;
+	}
+	ArpKeepaliveConfig config;
+	config.mode=cfg.arp_keepalive_mode; config.interval_seconds=cfg.arp_keepalive_interval;
+	config.automatic_hold_seconds=cfg.arp_keepalive_hold; config.log_level=cfg.arp_keepalive_log_level;
+	config.log_path=cfg.arp_keepalive_log_path; config.log_max_bytes=cfg.arp_keepalive_log_bytes;
+	config.slow_threshold_ms=cfg.arp_keepalive_slow_ms;
+	JSON diagnosis_copy=original;
+	if(diagnosis_copy.type()==JSON::NULLPTR) diagnosis_copy=checks;
+	arp_keepalive.configure(config,device,source,gateway,neighbor_mac,eligible,trigger,
+		trigger?"confirmed_gateway_unreachable":"configured_mode",diagnosis_copy,
+		ArpKeepalive::Clock::now(),std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::system_clock::now().time_since_epoch()).count());
 }
 void Monitor::sound(bool on) const {
     if(!cfg.alert) return;
@@ -353,7 +420,7 @@ bool Monitor::pause(const std::string& reason,int duration_seconds,std::string& 
 	paused=true; pause_reason=reason; pause_started=now; pause_wall_started=std::time(nullptr); pause_duration_seconds=duration_seconds;
 	pause_deadline=duration_seconds?now+std::chrono::seconds(duration_seconds):std::chrono::steady_clock::time_point{};
 	coverage.transition(CoverageState::planned_pause,now);
-	connectivity_lifecycle.suspend(); connectivity_loss_times_ms.clear();
+	connectivity_lifecycle.suspend(); connectivity_loss_times_ms.clear(); diagnostic_outages.reset();
 	if(recovery_machine.phase()==RecoveryPhase::verifying) recovery_machine.cancel_verification();
 	event("monitor_pause_started","reason="+(reason.empty()?"unspecified":reason)+"; duration_seconds="+std::to_string(duration_seconds)+"; outage_interrupted="+(outage?"true":"false"));
 	outage=false; outage_connectivity_loss=false; failures=0; successes=0; sound(false);
@@ -499,6 +566,25 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		have_previous_counters=false; rx_bps=0; tx_bps=0;
 	}
 	JSON s=result.checks; s["rx_bps"]=rx_bps; s["tx_bps"]=tx_bps; checks=s;
+	JSON original_diagnosis; original_diagnosis["diagnosis"]=diagnosis;
+	original_diagnosis["reason"]=diagnosis_reason; original_diagnosis["confidence"]=diagnosis_confidence;
+	original_diagnosis["checks"]=checks;
+	const bool arp_incident = diagnosis_conclusive && (diagnosis=="gateway_unreachable" ||
+		(cfg.arp_keepalive_mode=="always" && connectivity_lost));
+	update_arp_from_status(checks, arp_incident, original_diagnosis);
+	const bool gateway_reachable=checks["gateway_reachable"].to_bool();
+	const bool internet_reachable=checks["upstream_reachable"].to_bool() || checks["external_dns_resolves"].to_bool();
+	arp_keepalive.observe_diagnosis(gateway_reachable,internet_reachable,
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+	auto timeline_transition=diagnostic_outages.observe(diagnosis_conclusive,connectivity_lost,
+		std::chrono::duration_cast<std::chrono::milliseconds>(metric_now-started).count());
+	if(timeline_transition==DiagnosticOutageTransition::started) {
+		connectivity_loss_times_ms.push_back(std::chrono::duration_cast<std::chrono::milliseconds>(metric_now-started).count());
+		while(connectivity_loss_times_ms.size()>32) connectivity_loss_times_ms.pop_front();
+		JSON incident; incident["time_ms"]=(long long)std::time(nullptr)*1000;
+		incident["diagnosis"]=diagnosis; incident["reason"]=diagnosis_reason; incident["checks"]=checks;
+		event("diagnostic_outage_started",incident.dump_minified());
+	}
     if(diagnosis!=previous_diagnosis) {
         event(previous_diagnosis=="starting"?"monitor_started":"diagnosis_changed",previous_diagnosis+" -> "+diagnosis+": "+diagnosis_reason);
         previous_diagnosis=diagnosis;
@@ -512,10 +598,6 @@ void Monitor::apply(const ProbeSnapshot& result) {
 	if(!lifecycle_event.empty()) {
 		event(lifecycle_event,diagnosis+": "+diagnosis_reason);
 		if(lifecycle_event=="initial_connectivity_failure" || lifecycle_event=="connectivity_lost") outage_connectivity_loss=true;
-		if(lifecycle_event=="connectivity_lost") {
-			connectivity_loss_times_ms.push_back(std::chrono::duration_cast<std::chrono::milliseconds>(metric_now-started).count());
-			while(connectivity_loss_times_ms.size()>32) connectivity_loss_times_ms.pop_front();
-		}
 	}
 	bool bad=connectivity_lost || dns_problem;
 	if(bad) {
@@ -631,6 +713,9 @@ void Monitor::complete_up(bool ok) {
 
 void Monitor::tick() {
 	const auto now=std::chrono::steady_clock::now();
+	if(stop_signal) return;
+	arp_keepalive.tick(now,std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::system_clock::now().time_since_epoch()).count());
 	auto phase=recovery_machine.phase();
 	if(recovery_call_pending && now-recovery_phase_started>=std::chrono::seconds(5)) {
 		if(phase==RecoveryPhase::requesting_down) complete_down(false);
@@ -680,6 +765,13 @@ void Monitor::tick() {
 	if(coverage.state()==CoverageState::soft_start && startup_grace_remaining_seconds(started,now,cfg.startup_grace)==0)
 		coverage.transition(CoverageState::unknown,now);
 	if(paused && pause_duration_seconds && now>=pause_deadline) end_pause("automatic","pause duration elapsed");
+	if(cfg.arp_keepalive_mode=="always" && !cfg.enabled && !arp_status_pending && now>=next_arp_status) {
+		arp_status_pending=true; next_arp_status=now+std::chrono::seconds(5);
+		bus->call_async("network.interface."+cfg.wan,"status",JSON(),[this](const JSON& status,bool ok) {
+			arp_status_pending=false;
+			if(ok) update_arp_from_status(status,false,JSON());
+		});
+	}
 	if(!may_measure || stop_signal || !shutdown_ready() || recovery_call_pending) return;
 	if(startup_grace_remaining_seconds(started,std::chrono::steady_clock::now(),cfg.startup_grace)>0) return;
 	if(!worker_active && !status_pending && std::chrono::steady_clock::now()>=next_check) {
@@ -703,7 +795,7 @@ void Monitor::tick() {
 	auto report_period=outage?std::chrono::seconds(300):std::chrono::seconds(900);
 	if(now-last_heartbeat>=report_period) {
 		long long duration=outage?std::chrono::duration_cast<std::chrono::seconds>(now-outage_started).count():0;
-		event(outage?"outage_ongoing":"heartbeat",outage?"duration_seconds="+std::to_string(duration):"monitor healthy");
+		event(outage?"outage_ongoing":"heartbeat",outage?"duration_seconds="+std::to_string(duration):"monitor process healthy; wan_diagnosis="+diagnosis);
 		last_heartbeat=now;
 	}
 }
@@ -743,14 +835,19 @@ JSON Monitor::status() const {
     j["connectivity_losses"]=connectivity_lifecycle.losses_count();
     j["connectivity_establishments"]=connectivity_lifecycle.establishments_count();
     j["connectivity_restorations"]=connectivity_lifecycle.restorations_count();
-    auto periodicity=summarize_periodicity(connectivity_loss_times_ms);
+	    auto periodicity=summarize_periodicity(connectivity_loss_times_ms);
 	JSON period; period["status"]=!periodicity.enough_samples?"insufficient_samples":periodicity.periodic?"regular_spacing_observed":"no_regular_spacing_observed";
 	period["periodic"]=periodicity.periodic; period["event_count"]=periodicity.event_count;
 	period["interval_count"]=periodicity.interval_count; period["minimum_events"]=5;
+	period["outlier_count"]=periodicity.outlier_count;
+	period["outlier_threshold_seconds"]=periodicity.outlier_threshold_seconds;
+	JSON outliers(std::vector<JSON>{}); for(double value:periodicity.outlier_intervals_seconds) outliers.append(JSON(value));
+	period["outlier_intervals_seconds"]=outliers;
 	period["maximum_variation_percent"]=10; period["retained_event_limit"]=32;
 	period["mean_seconds"]=periodicity.mean_seconds; period["median_seconds"]=periodicity.median_seconds;
 	period["standard_deviation_seconds"]=periodicity.standard_deviation_seconds;
 	period["variation_percent"]=periodicity.variation_percent; period["check_interval_seconds"]=cfg.interval;
+	period["sample_definition"]="One sample per contiguous conclusive diagnostic connectivity outage; lifecycle threshold events and heartbeats are not counted separately.";
 	j["periodicity"]=period;
     j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());
 	    j["check_in_progress"]=!paused && (status_pending || worker_active);
@@ -758,6 +855,7 @@ JSON Monitor::status() const {
     j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_machine.attempts();
 	j["recovery_attempts_total"]=recovery_machine.attempts();
 	j["recovery_attempts_current_outage"]=recovery_machine.outage_attempts();
+	j["arp_keepalive"]=arp_keepalive.status(now);
 	return j;
 }
 JSON Monitor::history() const {
@@ -785,3 +883,4 @@ JSON Monitor::history() const {
 	}
 	return JSON(result);
 }
+JSON Monitor::arp_log() const { return arp_keepalive.log(); }

@@ -14,6 +14,7 @@
 #include "startup.hpp"
 #include "periodicity.hpp"
 #include "coverage.hpp"
+#include "arp_keepalive.hpp"
 
 class Monitor {
 public:
@@ -21,6 +22,7 @@ public:
     void tick();
     JSON status() const;
     JSON history() const;
+    JSON arp_log() const;
     bool reload(std::string& error);
     int interval() const;
     bool pause(const std::string& reason,int duration_seconds,std::string& error);
@@ -39,6 +41,10 @@ private:
         std::string local_dns_server = "127.0.0.1";
         std::string dns_servers = "1.1.1.1 8.8.8.8";
         std::string persistent_history_path;
+        std::string arp_keepalive_mode = "disabled", arp_keepalive_log_level = "anomalies";
+        std::string arp_keepalive_log_path = "/tmp/wanguard-arp.log";
+        int arp_keepalive_interval = 5, arp_keepalive_hold = 1800;
+        int arp_keepalive_log_bytes = 262144, arp_keepalive_slow_ms = 250;
     } cfg;
     struct ProbeSnapshot {
         Diagnosis diagnosis;
@@ -47,6 +53,7 @@ private:
         bool ubus_ok = true;
     };
     static ProbeSnapshot collect(const JSON& wan_status, const Config& config);
+    void update_arp_from_status(const JSON& wan_status, bool trigger, const JSON& original);
     const volatile std::sig_atomic_t& stop_signal;
     void complete_down(bool ok);
     void complete_up(bool ok);
@@ -59,10 +66,14 @@ private:
     std::time_t pause_wall_started = 0;
     int pause_duration_seconds = 0;
     CoverageTracker coverage;
+    ArpKeepalive arp_keepalive;
+    std::chrono::steady_clock::time_point next_arp_status{};
+    bool arp_status_pending = false;
     bool configuration_initialized = false;
     bool persistent_history_warning = false;
     std::deque<JSON> events;
     std::deque<int64_t> connectivity_loss_times_ms;
+    DiagnosticOutageTimeline diagnostic_outages;
     JSON checks;
     std::string diagnosis = "starting";
     std::string diagnosis_reason = "No completed check cycle yet.";

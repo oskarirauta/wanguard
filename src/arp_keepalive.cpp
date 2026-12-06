@@ -1,0 +1,651 @@
+#include "arp_keepalive.hpp"
+
+#include <arpa/inet.h>
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_arp.h>
+#include <netinet/ether.h>
+#include <netpacket/packet.h>
+#include <sstream>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+constexpr std::size_t ethernet_header_size = 14;
+constexpr std::size_t arp_payload_size = 28;
+constexpr std::size_t ethernet_arp_size = ethernet_header_size + arp_payload_size;
+constexpr auto reply_timeout = std::chrono::milliseconds(750);
+constexpr unsigned char broadcast_mac[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+bool parse_mac(const std::string& value, unsigned char mac[6]) {
+	unsigned int bytes[6]{};
+	char tail = 0;
+	if (std::sscanf(value.c_str(), "%x:%x:%x:%x:%x:%x%c", &bytes[0], &bytes[1], &bytes[2],
+		&bytes[3], &bytes[4], &bytes[5], &tail) != 6)
+		return false;
+	for (unsigned int i = 0; i < 6; ++i) {
+		if (bytes[i] > 255)
+			return false;
+		mac[i] = static_cast<unsigned char>(bytes[i]);
+	}
+	return true;
+}
+
+std::string mac_string(const unsigned char mac[6]) {
+	char value[18];
+	std::snprintf(value, sizeof(value), "%02x:%02x:%02x:%02x:%02x:%02x",
+		mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	return value;
+}
+
+bool path_valid(const std::string& path) {
+	if (path.empty() || path.front() != '/' || path.size() > 240 ||
+		path.find_first_of("\r\n\t") != std::string::npos ||
+		(path.rfind("/tmp/", 0) != 0 && path.rfind("/var/log/", 0) != 0))
+		return false;
+	std::istringstream parts(path);
+	std::string part;
+	while (std::getline(parts, part, '/'))
+		if (part == "." || part == "..") return false;
+	return path.back() != '/';
+}
+
+bool valid_ipv4_on_device(const std::string& device, const std::string& address) {
+	in_addr expected{};
+	if (inet_pton(AF_INET, address.c_str(), &expected) != 1)
+		return false;
+	ifaddrs* list = nullptr;
+	if (getifaddrs(&list) < 0)
+		return false;
+	bool found = false;
+	for (auto* item = list; item; item = item->ifa_next) {
+		if (!item->ifa_addr || item->ifa_addr->sa_family != AF_INET || device != item->ifa_name)
+			continue;
+		const auto* local = reinterpret_cast<const sockaddr_in*>(item->ifa_addr);
+		if (local->sin_addr.s_addr == expected.s_addr) {
+			found = true;
+			break;
+		}
+	}
+	freeifaddrs(list);
+	return found;
+}
+
+bool valid_device_name(const std::string& device) {
+	return !device.empty() && device.size() < IFNAMSIZ &&
+		device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-") == std::string::npos;
+}
+}
+
+ArpKeepalive::ArpKeepalive() : log_thread_([this] { log_worker(); }) {}
+
+ArpKeepalive::~ArpKeepalive() {
+	{
+		std::lock_guard<std::mutex> guard(log_mutex_);
+		log_stopping_ = true;
+	}
+	log_condition_.notify_one();
+	if (log_thread_.joinable())
+		log_thread_.join();
+	close_socket();
+}
+
+std::int64_t ArpKeepalive::wall_now_ms() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void ArpKeepalive::close_socket() {
+	if (fd_ >= 0)
+		::close(fd_);
+	fd_ = -1;
+	ifindex_ = 0;
+	pending_ = Pending{};
+	local_mac_.clear();
+}
+
+bool ArpKeepalive::open_socket() {
+	close_socket();
+	if (!valid_device_name(device_) || !valid_ipv4_on_device(device_, source_ipv4_)) {
+		last_error_ = "WAN IPv4 source address is not present on the selected layer-3 device";
+		return false;
+	}
+	ifindex_ = if_nametoindex(device_.c_str());
+	if (!ifindex_) {
+		last_error_ = std::strerror(errno ? errno : ENODEV);
+		return false;
+	}
+	int control = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (control < 0) {
+		last_error_ = std::strerror(errno);
+		return false;
+	}
+	ifreq request{};
+	std::snprintf(request.ifr_name, sizeof(request.ifr_name), "%s", device_.c_str());
+	if (ioctl(control, SIOCGIFHWADDR, &request) < 0 || request.ifr_hwaddr.sa_family != ARPHRD_ETHER) {
+		last_error_ = errno ? std::strerror(errno) : "WAN device does not support Ethernet ARP";
+		::close(control);
+		return false;
+	}
+	const auto* address = reinterpret_cast<const unsigned char*>(request.ifr_hwaddr.sa_data);
+	local_mac_ = mac_string(address);
+	::close(control);
+
+	fd_ = socket(AF_PACKET, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, htons(ETH_P_ARP));
+	if (fd_ < 0) {
+		last_error_ = std::strerror(errno);
+		ifindex_ = 0;
+		return false;
+	}
+	sockaddr_ll local{};
+	local.sll_family = AF_PACKET;
+	local.sll_protocol = htons(ETH_P_ARP);
+	local.sll_ifindex = static_cast<int>(ifindex_);
+	if (bind(fd_, reinterpret_cast<sockaddr*>(&local), sizeof(local)) < 0) {
+		last_error_ = std::strerror(errno);
+		close_socket();
+		return false;
+	}
+	last_error_.clear();
+	return true;
+}
+
+void ArpKeepalive::begin_incident(const std::string& reason, const JSON& original,
+		std::int64_t wall_ms) {
+	if (incident_active_)
+		return;
+	incident_ = JSON::Object();
+	incident_["detected_at_ms"] = wall_ms;
+	incident_["activation_reason"] = reason;
+	incident_["mode"] = config_.mode;
+	incident_["original_diagnosis"] = original;
+	incident_active_ = true;
+	gateway_recovered_ = false;
+	internet_recovered_ = false;
+	if (active_)
+		++outages_while_active_;
+	else
+		++outages_before_active_;
+}
+
+void ArpKeepalive::finalize_incident(const std::string& reason, std::int64_t wall_ms) {
+	if (!incident_active_)
+		return;
+	incident_["deactivated_at_ms"] = wall_ms;
+	incident_["deactivation_reason"] = reason;
+	incident_history_.append(incident_);
+	while (incident_history_.size() > 32)
+		incident_history_.erase(0);
+	incident_active_ = false;
+	incident_ = JSON::Object();
+	gateway_recovered_ = false;
+	internet_recovered_ = false;
+}
+
+void ArpKeepalive::log_worker() {
+	for (;;) {
+		LogJob job;
+		{
+			std::unique_lock<std::mutex> lock(log_mutex_);
+			log_condition_.wait(lock, [this] { return log_stopping_ || !log_queue_.empty(); });
+			if (log_queue_.empty() && log_stopping_) return;
+			job = std::move(log_queue_.front());
+			log_queue_.pop_front();
+			log_queue_bytes_ -= job.bytes;
+		}
+		write_log_record(job.record, job.path, job.max_bytes);
+	}
+}
+
+void ArpKeepalive::write_log_record(const JSON& record, const std::string& path, int max_bytes) {
+	const std::string current = record.dump_minified() + "\n";
+	const std::string backup = path + ".1";
+	const std::size_t limit = static_cast<std::size_t>(std::clamp(max_bytes, 8192, 4194304));
+	if (current.size() > limit / 2) return;
+	struct stat st{};
+	if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+		static_cast<std::size_t>(st.st_size) + current.size() > limit / 2) {
+		unlink(backup.c_str());
+		if (rename(path.c_str(), backup.c_str()) < 0 && errno != ENOENT)
+			return;
+	}
+	int fd = open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return;
+	struct stat current_stat{};
+	if (fstat(fd, &current_stat) < 0 || !S_ISREG(current_stat.st_mode) ||
+		(static_cast<std::size_t>(current_stat.st_size) + current.size() > limit / 2 && current_stat.st_size > 0)) {
+		::close(fd);
+		return;
+	}
+	(void)fchmod(fd, 0600);
+	std::size_t offset = 0;
+	while (offset < current.size()) {
+		ssize_t written = write(fd, current.data() + offset, current.size() - offset);
+		if (written < 0 && errno == EINTR) continue;
+		if (written <= 0) break;
+		offset += static_cast<std::size_t>(written);
+	}
+	::close(fd);
+	if (offset != current.size())
+		return;
+}
+
+void ArpKeepalive::log_record(const JSON& record, bool anomaly) {
+	if (config_.log_level == "off" || (config_.log_level == "anomalies" && !anomaly) || !path_valid(config_.log_path))
+		return;
+	const std::string encoded = record.dump_minified();
+	if (encoded.size() > 65536) return;
+	{
+		std::lock_guard<std::mutex> guard(log_mutex_);
+		if (log_queue_.size() >= 256 || log_queue_bytes_ + encoded.size() > 1048576) {
+			++log_dropped_;
+			return;
+		}
+		log_queue_.push_back({ record, config_.log_path, config_.log_max_bytes, encoded.size() });
+		log_queue_bytes_ += encoded.size();
+	}
+	log_condition_.notify_one();
+}
+
+void ArpKeepalive::log_transition(const std::string& event, const std::string& reason,
+		std::int64_t wall_ms, const JSON& original) {
+	JSON record;
+	record["event"] = event;
+	record["time_ms"] = wall_ms;
+	record["mode"] = config_.mode;
+	record["reason"] = reason;
+	if (!device_.empty()) record["device"] = device_;
+	if (!source_ipv4_.empty()) record["source_ipv4"] = source_ipv4_;
+	if (!gateway_ipv4_.empty()) record["gateway_ipv4"] = gateway_ipv4_;
+	if (original.type() != JSON::NULLPTR) record["original_diagnosis"] = original;
+	log_record(record, true);
+}
+
+void ArpKeepalive::set_active(bool active, const std::string& reason,
+		const JSON& original, Clock::time_point now, std::int64_t wall_ms) {
+	if (active == active_)
+		return;
+	active_ = active;
+	if (active_) {
+		state_ = "active";
+		state_reason_ = reason;
+		enabled_at_ms_ = wall_ms;
+		enabled_at_ = static_cast<std::time_t>(wall_ms / 1000);
+		next_send_ = now;
+		log_transition("activated", reason, wall_ms, original);
+		if (incident_active_) {
+			incident_["keepalive_activated_at_ms"] = wall_ms;
+			incident_["keepalive_activation_reason"] = reason;
+		}
+	} else {
+		state_ = applicable_ ? "inactive" : "not_applicable";
+		state_reason_ = reason;
+		disabled_at_ms_ = wall_ms;
+		disabled_at_ = static_cast<std::time_t>(wall_ms / 1000);
+		log_transition("deactivated", reason, wall_ms);
+		finalize_incident(reason, wall_ms);
+		close_socket();
+	}
+}
+
+void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string& device,
+		const std::string& source_ipv4, const std::string& gateway_ipv4,
+		const std::string& neighbor_mac, bool link_eligible, bool automatic_trigger,
+		const std::string& activation_reason, const JSON& original_diagnosis,
+		Clock::time_point now, std::int64_t wall_ms) {
+	ArpKeepaliveConfig next = config;
+	if (next.mode != "disabled" && next.mode != "automatic" && next.mode != "always")
+		next.mode = "disabled";
+	if (next.log_level != "off" && next.log_level != "anomalies" && next.log_level != "full")
+		next.log_level = "anomalies";
+	next.interval_seconds = std::clamp(next.interval_seconds, 1, 3600);
+	next.automatic_hold_seconds = std::clamp(next.automatic_hold_seconds, 60, 86400);
+	next.log_max_bytes = std::clamp(next.log_max_bytes, 8192, 1048576);
+	next.slow_threshold_ms = std::clamp(next.slow_threshold_ms, 10, 10000);
+	const bool changed_target = device != device_ || source_ipv4 != source_ipv4_ || gateway_ipv4 != gateway_ipv4_;
+	const std::string old_device = device_, old_source = source_ipv4_, old_gateway = gateway_ipv4_;
+	config_ = std::move(next);
+	device_ = device;
+	source_ipv4_ = source_ipv4;
+	gateway_ipv4_ = gateway_ipv4;
+	neighbor_mac_ = neighbor_mac;
+	link_eligible_ = link_eligible;
+	if (changed_target) {
+		if (active_)
+			close_socket();
+		if (!old_device.empty() && (old_device != device_ || old_source != source_ipv4_ || old_gateway != gateway_ipv4_))
+			log_transition("target_changed", "WAN device, source address, or gateway changed", wall_ms);
+	}
+	if (automatic_trigger && (config_.mode == "automatic" || config_.mode == "always")) {
+		if (config_.mode == "automatic")
+			automatic_until_ = now + std::chrono::seconds(config_.automatic_hold_seconds);
+		begin_incident(activation_reason.empty() ? "gateway_unreachable" : activation_reason,
+			original_diagnosis, wall_ms);
+	}
+	const bool desired = config_.mode == "always" ||
+		(config_.mode == "automatic" && automatic_until_ != Clock::time_point{} && now < automatic_until_);
+	if (config_.mode == "disabled") {
+		if (active_)
+			set_active(false, "configuration_disabled", original_diagnosis, now, wall_ms);
+		applicable_ = false;
+		state_ = "disabled";
+		state_reason_ = "disabled by configuration";
+		return;
+	}
+	if (!desired) {
+		applicable_ = link_eligible_;
+		if (active_)
+			set_active(false, "automatic_maintenance_expired", JSON(), now, wall_ms);
+		else {
+			state_ = link_eligible_ ? "inactive" : "not_applicable";
+			state_reason_ = link_eligible_ ? "waiting for a confirmed gateway outage" : "no eligible Ethernet WAN IPv4 gateway";
+		}
+		return;
+	}
+	if (!link_eligible_ || device_.empty() || source_ipv4_.empty() || gateway_ipv4_.empty()) {
+		applicable_ = false;
+		if (active_)
+			set_active(false, "WAN link is not ARP-capable", JSON(), now, wall_ms);
+		state_ = "not_applicable";
+		state_reason_ = "WAN interface has no eligible Ethernet IPv4 gateway (for example PPP)";
+		return;
+	}
+	applicable_ = true;
+	if (changed_target || (active_ && fd_ < 0)) {
+		if (!open_socket()) {
+			state_ = "error";
+			state_reason_ = last_error_;
+			if (active_)
+				set_active(false, "raw ARP socket unavailable", JSON(), now, wall_ms);
+			return;
+		}
+	}
+	if (!active_)
+		set_active(true, config_.mode == "always" ? "always" : activation_reason, original_diagnosis, now, wall_ms);
+	state_ = active_ ? "active" : state_;
+	state_reason_ = active_ ? (config_.mode == "automatic" ? activation_reason : "always enabled") : state_reason_;
+}
+
+void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
+	if (fd_ < 0 || pending_.valid)
+		return;
+	in_addr source{}, target{};
+	if (inet_pton(AF_INET, source_ipv4_.c_str(), &source) != 1 || inet_pton(AF_INET, gateway_ipv4_.c_str(), &target) != 1) {
+		last_error_ = "invalid IPv4 source or gateway address";
+		++errors_;
+		log_transition("send_error", last_error_, wall_ms);
+		return;
+	}
+	std::array<unsigned char, ethernet_arp_size> packet{};
+	auto* destination = const_cast<unsigned char*>(broadcast_mac);
+	std::string destination_text = "ff:ff:ff:ff:ff:ff";
+	std::string query_type = "broadcast";
+	unsigned char unicast[6]{};
+	if (parse_mac(neighbor_mac_, unicast) && (unicast[0] & 1) == 0) {
+		std::memcpy(packet.data(), unicast, 6);
+		destination = unicast;
+		destination_text = mac_string(unicast);
+		query_type = "unicast";
+	} else {
+		std::memcpy(packet.data(), destination, 6);
+	}
+	unsigned char local[6]{};
+	if (!parse_mac(local_mac_, local)) {
+		++errors_;
+		last_error_ = "invalid local Ethernet address";
+		return;
+	}
+	std::memcpy(packet.data() + 6, local, 6);
+	packet[12] = 0x08; packet[13] = 0x06;
+	unsigned char* arp = packet.data() + ethernet_header_size;
+	arp[0] = 0x00; arp[1] = 0x01;	// Ethernet hardware
+	arp[2] = 0x08; arp[3] = 0x00;	// IPv4 protocol
+	arp[4] = 6; arp[5] = 4;
+	arp[6] = 0; arp[7] = 1;			// ARP request
+	std::memcpy(arp + 8, local, 6);
+	std::memcpy(arp + 14, &source.s_addr, 4);
+	std::memset(arp + 18, 0, 6);		// unknown target hardware address
+	std::memcpy(arp + 24, &target.s_addr, 4);
+	sockaddr_ll peer{};
+	peer.sll_family = AF_PACKET;
+	peer.sll_protocol = htons(ETH_P_ARP);
+	peer.sll_ifindex = static_cast<int>(ifindex_);
+	peer.sll_halen = 6;
+	std::memcpy(peer.sll_addr, destination, 6);
+	ssize_t sent = sendto(fd_, packet.data(), packet.size(), 0,
+		reinterpret_cast<sockaddr*>(&peer), sizeof(peer));
+	if (sent != static_cast<ssize_t>(packet.size())) {
+		const int error = sent < 0 ? errno : EIO;
+		last_error_ = std::strerror(error);
+		++errors_;
+		JSON record; record["event"] = "send_error"; record["time_ms"] = wall_ms;
+		record["error"] = last_error_; record["error_code"] = error; record["device"] = device_;
+		record["source_ipv4"] = source_ipv4_; record["gateway_ipv4"] = gateway_ipv4_;
+		record["query_type"] = query_type; record["mode"] = config_.mode;
+		log_record(record, true);
+		next_send_ = now + std::chrono::seconds(config_.interval_seconds);
+		return;
+	}
+	++requests_sent_;
+	++sequence_;
+	pending_.valid = true;
+	pending_.sequence = sequence_;
+	pending_.sent_at = now;
+	pending_.sent_wall_ms = wall_ms;
+	pending_.query_type = query_type;
+	next_send_ = now + std::chrono::seconds(config_.interval_seconds);
+	if (incident_active_ && !incident_.contains("first_arp_query_sent_at_ms"))
+		incident_["first_arp_query_sent_at_ms"] = wall_ms;
+}
+
+void ArpKeepalive::finish_pending(const std::string& result, int error, const std::string& mac,
+		Clock::time_point now, std::int64_t wall_ms) {
+	if (!pending_.valid)
+		return;
+	const long long elapsed = std::max<long long>(0,
+		std::chrono::duration_cast<std::chrono::milliseconds>(now - pending_.sent_at).count());
+	JSON record;
+	record["event"] = "arp_query";
+	record["sequence"] = pending_.sequence;
+	record["sent_at_ms"] = pending_.sent_wall_ms;
+	record["response_at_ms"] = result == "reply" ? wall_ms : 0;
+	record["rtt_ms"] = result == "reply" ? elapsed : -1;
+	record["result"] = result;
+	if (error) { record["error_code"] = error; record["error"] = std::strerror(error); }
+	record["device"] = device_;
+	record["source_ipv4"] = source_ipv4_;
+	record["gateway_ipv4"] = gateway_ipv4_;
+	record["query_type"] = pending_.query_type;
+	record["mode"] = config_.mode;
+	if (!mac.empty()) record["reply_mac"] = mac;
+	if (result == "reply") {
+		++responses_received_;
+		++rtt_count_;
+		rtt_total_ms_ += elapsed;
+		last_rtt_ms_ = elapsed;
+		max_rtt_ms_ = std::max(max_rtt_ms_, elapsed);
+		if (!observed_mac_.empty() && observed_mac_ != mac) {
+			++mac_changes_;
+			JSON change = record; change["event"] = "gateway_mac_changed";
+			change["previous_mac"] = observed_mac_;
+			log_record(change, true);
+		}
+		observed_mac_ = mac;
+		if (incident_active_ && !incident_.contains("first_valid_arp_reply_at_ms"))
+			incident_["first_valid_arp_reply_at_ms"] = wall_ms;
+		if (incident_active_ && !incident_.contains("gateway_arp_reachable_again_at_ms"))
+			incident_["gateway_arp_reachable_again_at_ms"] = wall_ms;
+		if (elapsed > config_.slow_threshold_ms)
+			log_record(record, true);
+		else
+			log_record(record, false);
+	} else if (result == "timeout") {
+		++timeouts_;
+		last_error_ = "ARP reply timeout";
+		log_record(record, true);
+	} else {
+		++errors_;
+		last_error_ = error ? std::strerror(error) : result;
+		log_record(record, true);
+	}
+	pending_ = Pending{};
+}
+
+void ArpKeepalive::receive_replies(Clock::time_point now, std::int64_t wall_ms) {
+	if (fd_ < 0)
+		return;
+	for (;;) {
+		std::array<unsigned char, 2048> packet{};
+		sockaddr_ll source{};
+		socklen_t source_length = sizeof(source);
+		ssize_t length = recvfrom(fd_, packet.data(), packet.size(), MSG_DONTWAIT,
+			reinterpret_cast<sockaddr*>(&source), &source_length);
+		if (length < 0) {
+			if (errno == EINTR) continue;
+			if (errno != EAGAIN && errno != EWOULDBLOCK) {
+				last_error_ = std::strerror(errno);
+				++errors_;
+			}
+			break;
+		}
+		if (!pending_.valid || source.sll_ifindex != static_cast<int>(ifindex_) ||
+			source.sll_pkttype == PACKET_OUTGOING || static_cast<std::size_t>(length) < ethernet_arp_size)
+			continue;
+		if (packet[12] != 0x08 || packet[13] != 0x06)
+			continue;
+		const unsigned char* arp = packet.data() + ethernet_header_size;
+		if (arp[0] != 0 || arp[1] != 1 || arp[2] != 0x08 || arp[3] != 0 || arp[4] != 6 || arp[5] != 4 || arp[6] != 0 || arp[7] != 2)
+			continue;
+		in_addr sender{}, target{};
+		std::memcpy(&sender.s_addr, arp + 14, 4);
+		std::memcpy(&target.s_addr, arp + 24, 4);
+		in_addr expected_sender{}, expected_target{};
+		if (inet_pton(AF_INET, gateway_ipv4_.c_str(), &expected_sender) != 1 ||
+			inet_pton(AF_INET, source_ipv4_.c_str(), &expected_target) != 1 ||
+			sender.s_addr != expected_sender.s_addr || target.s_addr != expected_target.s_addr)
+			continue;
+		unsigned char local[6]{};
+		if (!parse_mac(local_mac_, local) || std::memcmp(arp + 18, local, 6) != 0 ||
+			std::memcmp(packet.data() + 6, arp + 8, 6) != 0)
+			continue;
+		finish_pending("reply", 0, mac_string(arp + 8), now, wall_ms);
+	}
+	if (pending_.valid && now - pending_.sent_at >= reply_timeout)
+		finish_pending("timeout", ETIMEDOUT, "", now, wall_ms);
+}
+
+void ArpKeepalive::tick(Clock::time_point now, std::int64_t wall_ms) {
+	if (!active_)
+		return;
+	receive_replies(now, wall_ms);
+	if (active_ && !pending_.valid && now >= next_send_)
+		send_query(now, wall_ms);
+}
+
+void ArpKeepalive::observe_diagnosis(bool gateway_reachable, bool internet_reachable,
+		std::int64_t wall_ms) {
+	if (!incident_active_)
+		return;
+	if (gateway_reachable && !gateway_recovered_) {
+		gateway_recovered_ = true;
+		incident_["gateway_reachable_again_at_ms"] = wall_ms;
+	}
+	if (internet_reachable && !internet_recovered_) {
+		internet_recovered_ = true;
+		incident_["internet_recovered_at_ms"] = wall_ms;
+		if (active_)
+			++recoveries_after_activation_;
+	}
+}
+
+JSON ArpKeepalive::status(Clock::time_point now) const {
+	JSON result;
+	result["mode"] = config_.mode;
+	result["state"] = state_;
+	result["active"] = active_;
+	result["applicable"] = applicable_;
+	result["reason"] = state_reason_;
+	result["device"] = device_;
+	result["source_ipv4"] = source_ipv4_;
+	result["gateway_ipv4"] = gateway_ipv4_;
+	result["gateway_mac"] = observed_mac_.empty() ? neighbor_mac_ : observed_mac_;
+	result["interval_seconds"] = config_.interval_seconds;
+	result["automatic_hold_seconds"] = config_.automatic_hold_seconds;
+	result["automatic_remaining_seconds"] = automatic_until_ > now ?
+		static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(automatic_until_ - now).count()) : 0;
+	result["log_level"] = config_.log_level;
+	result["log_path"] = config_.log_path;
+	result["log_max_bytes"] = config_.log_max_bytes;
+	result["slow_threshold_ms"] = config_.slow_threshold_ms;
+	result["requests_sent"] = requests_sent_;
+	result["responses_received"] = responses_received_;
+	result["timeouts"] = timeouts_;
+	result["errors"] = errors_;
+	result["gateway_mac_changes"] = mac_changes_;
+	result["last_rtt_ms"] = last_rtt_ms_;
+	result["average_rtt_ms"] = rtt_count_ ? static_cast<double>(rtt_total_ms_ / rtt_count_) : -1.0;
+	result["maximum_rtt_ms"] = max_rtt_ms_;
+	result["enabled_at"] = static_cast<long long>(enabled_at_);
+	result["enabled_at_ms"] = enabled_at_ms_;
+	result["disabled_at"] = static_cast<long long>(disabled_at_);
+	result["disabled_at_ms"] = disabled_at_ms_;
+	result["outages_before_activation"] = outages_before_active_;
+	result["outages_during_keepalive"] = outages_while_active_;
+	result["recoveries_after_activation"] = recoveries_after_activation_;
+	result["last_error"] = last_error_;
+	result["incidents"] = incident_history_;
+	if (incident_active_) result["current_incident"] = incident_;
+	return result;
+}
+
+JSON ArpKeepalive::log() const {
+	std::vector<JSON> records;
+	{
+		std::lock_guard<std::mutex> guard(log_mutex_);
+		for (const auto& job : log_queue_) records.push_back(job.record);
+	}
+	const std::string backup = config_.log_path + ".1";
+	for (const auto& path : { backup, config_.log_path }) {
+		if (!path_valid(path)) continue;
+		int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+		if (fd < 0) continue;
+		struct stat st{};
+		if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > config_.log_max_bytes) {
+			::close(fd);
+			continue;
+		}
+		std::string data(static_cast<std::size_t>(st.st_size), '\0');
+		std::size_t used = 0;
+		while (used < data.size()) {
+			ssize_t got = read(fd, &data[used], data.size() - used);
+			if (got < 0 && errno == EINTR) continue;
+			if (got <= 0) break;
+			used += static_cast<std::size_t>(got);
+		}
+		::close(fd);
+		data.resize(used);
+		std::istringstream lines(data);
+		std::string line;
+		while (std::getline(lines, line)) {
+			try { records.push_back(JSON::parse(line)); } catch (...) {}
+		}
+	}
+	JSON result;
+	result["records"] = JSON(records);
+	{
+		std::lock_guard<std::mutex> guard(log_mutex_);
+		result["dropped_records"] = log_dropped_;
+	}
+	return result;
+}

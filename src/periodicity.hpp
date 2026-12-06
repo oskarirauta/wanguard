@@ -9,12 +9,49 @@
 struct PeriodicitySummary {
 	int event_count = 0;
 	int interval_count = 0;
+	int outlier_count = 0;
 	double mean_seconds = 0;
 	double median_seconds = 0;
 	double standard_deviation_seconds = 0;
 	double variation_percent = 0;
+	double outlier_threshold_seconds = 0;
+	std::vector<double> outlier_intervals_seconds;
 	bool enough_samples = false;
 	bool periodic = false;
+};
+
+enum class DiagnosticOutageTransition { none, started, ended };
+
+// Tracks one period sample per contiguous conclusive diagnostic outage. Unknown
+// samples do not split an incident; only a conclusive healthy sample does.
+class DiagnosticOutageTimeline {
+public:
+	DiagnosticOutageTransition observe(bool conclusive, bool connectivity_lost,
+			int64_t elapsed_ms) {
+		if (!conclusive)
+			return DiagnosticOutageTransition::none;
+		if (connectivity_lost) {
+			if (active_)
+				return DiagnosticOutageTransition::none;
+			active_ = true;
+			starts_ms_.push_back(elapsed_ms);
+			while (starts_ms_.size() > 32)
+				starts_ms_.pop_front();
+			return DiagnosticOutageTransition::started;
+		}
+		if (!active_)
+			return DiagnosticOutageTransition::none;
+		active_ = false;
+		return DiagnosticOutageTransition::ended;
+	}
+
+	bool active() const { return active_; }
+	const std::deque<int64_t>& starts_ms() const { return starts_ms_; }
+	void reset() { active_ = false; starts_ms_.clear(); }
+
+private:
+	bool active_ = false;
+	std::deque<int64_t> starts_ms_;
 };
 
 inline PeriodicitySummary summarize_periodicity(const std::deque<int64_t>& event_times_ms,
@@ -35,6 +72,19 @@ inline PeriodicitySummary summarize_periodicity(const std::deque<int64_t>& event
 	std::sort(intervals.begin(),intervals.end());
 	size_t middle=intervals.size()/2;
 	out.median_seconds=intervals.size()%2 ? intervals[middle] : (intervals[middle-1]+intervals[middle])/2.0;
+	std::vector<double> deviations;
+	deviations.reserve(intervals.size());
+	for(double interval:intervals)
+		deviations.push_back(std::abs(interval-out.median_seconds));
+	std::sort(deviations.begin(),deviations.end());
+	double mad=deviations.size()%2 ? deviations[middle] : (deviations[middle-1]+deviations[middle])/2.0;
+	out.outlier_threshold_seconds=std::max(out.median_seconds*0.05,3.0*1.4826*mad);
+	for(double interval:intervals) {
+		if(std::abs(interval-out.median_seconds)>out.outlier_threshold_seconds) {
+			++out.outlier_count;
+			out.outlier_intervals_seconds.push_back(interval);
+		}
+	}
 	double squared=0;
 	for(double interval:intervals) { double delta=interval-out.mean_seconds; squared+=delta*delta; }
 	out.standard_deviation_seconds=std::sqrt(squared/intervals.size());
