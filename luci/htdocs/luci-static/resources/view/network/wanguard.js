@@ -18,6 +18,32 @@ function safeCall(call, fallback) {
 	});
 }
 
+function copyText(text, feedback) {
+	function done(ok) { feedback.textContent = ok ? _('Copied') : _('Copy failed'); }
+	if (navigator.clipboard && navigator.clipboard.writeText) {
+		navigator.clipboard.writeText(text).then(function() { done(true); }, function() { fallback(); });
+		return;
+	}
+	fallback();
+	function fallback() {
+		var field = document.createElement('textarea');
+		field.value = text;
+		field.setAttribute('readonly', '');
+		field.style.position = 'fixed'; field.style.opacity = '0';
+		document.body.appendChild(field); field.select();
+		var ok = false;
+		try { ok = document.execCommand('copy'); } catch (e) {}
+		document.body.removeChild(field); done(ok);
+	}
+}
+
+function copyControl(label, getText) {
+	var feedback = E('span', { 'class': 'cbi-value-description', 'aria-live': 'polite' }, '');
+	return E('span', {}, [ E('button', { 'class': 'cbi-button cbi-button-neutral', 'type': 'button', 'click': function() {
+		copyText(getText(), feedback);
+	} }, label), ' ', feedback ]);
+}
+
 function statusPanel(status) {
 	if (!status)
 		return E('div', { 'class': 'cbi-section' }, [
@@ -38,12 +64,16 @@ function statusPanel(status) {
 	var facts = status.checks || {};
 	var periodicity = status.periodicity || {};
 	var coverage = status.coverage || {};
-	var arp = status.arp_keepalive || null;
-	var periodicityText = periodicity.status === 'regular_spacing_observed' ? _('Regular outage spacing observed; this does not identify a cause') :
+	var periodicityText = periodicity.outlier_count > 0 ? _('Spacing analysis found %d anomalous interval(s); temporal pattern alone does not establish a cause').format(periodicity.outlier_count) :
+		periodicity.status === 'regular_spacing_observed' ? _('Regular outage spacing observed; this does not identify a cause') :
 		periodicity.status === 'no_regular_spacing_observed' ? _('No regular outage spacing detected') : _('Not enough confirmed connectivity losses to assess spacing');
-	var evidence = E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(facts, null, 2));
+	var evidenceText = JSON.stringify(facts, null, 2);
+	var evidence = E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, evidenceText);
+	var periodicityJson = JSON.stringify(periodicity, null, 2);
+	var coverageJson = JSON.stringify(coverage, null, 2);
 	var children = [
 		E('h3', {}, _('Current diagnosis')),
+		copyControl(_('Copy current diagnosis'), function() { return JSON.stringify({ state: state, reason: status.reason || '', confidence: confidence, last_check_at: status.last_check_at || null, checks: facts }, null, 2); }),
 		E('p', {}, [E('strong', {}, _('Daemon started: ')), startedAt]),
 		E('p', {}, [E('strong', {}, _('Soft start: ')), status.startup_grace_active ? _('Active, %d seconds remaining').format(status.startup_grace_remaining_seconds) : _('Complete')]),
 		E('p', {}, [E('strong', {}, _('State: ')), state]),
@@ -54,15 +84,15 @@ function statusPanel(status) {
 		E('p', {}, [E('strong', {}, _('Connectivity lifecycle: ')), lifecycleState]),
 		E('p', {}, [E('strong', {}, _('Session transitions: ')), _('Initial failures'), ': ' + (status.initial_connectivity_failures || 0) + ', ', _('Established'), ': ' + (status.connectivity_establishments || 0) + ', ', _('Later losses'), ': ' + (status.connectivity_losses || 0) + ', ', _('Restorations'), ': ' + (status.connectivity_restorations || 0)]),
 		E('h4', {}, _('Observed evidence')),
+		copyControl(_('Copy evidence'), function() { return evidenceText; }),
 		evidence,
 		E('h4', {}, _('Outage timing pattern')),
 		E('p', {}, periodicityText),
-		E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(periodicity, null, 2)),
+		copyControl(_('Copy periodicity'), function() { return periodicityJson; }),
+		E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, periodicityJson),
 		E('h4', {}, _('Session coverage')),
-		E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(coverage, null, 2)),
-		E('h4', {}, _('ARP keepalive')),
-		E('p', {}, arp ? _('Mode: %(mode)s, state: %(state)s (%(reason)s)').format(arp) : _('No ARP keepalive state reported')),
-		arp ? E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(arp, null, 2)) : E('p', {}, ''),
+		copyControl(_('Copy coverage'), function() { return coverageJson; }),
+		E('pre', { 'style': 'white-space:pre-wrap;overflow-wrap:anywhere' }, coverageJson),
 		E('p', {}, [E('strong', {}, _('Recovery phase: ')), status.recovery_phase || 'idle'])
 	];
 	if (status.paused)
@@ -93,17 +123,21 @@ return view.extend({
 		hp.description=_('Leave empty to keep history in memory only. Use an existing directory on RAM storage or persistent storage.');
 		var he=h.option(form.Value,'persistent_max_events',_('Maximum persistent events')); he.datatype='range(10,5000)';
 		var hb=h.option(form.Value,'persistent_max_bytes',_('Maximum persistent file size (bytes)')); hb.datatype='range(4096,4194304)';
-		var k=m.section(form.TypedSection,'arp_keepalive',_('ARP keepalive')); k.anonymous=true;
-		var km=k.option(form.ListValue,'mode',_('Mode'));
-		km.value('disabled',_('Disabled')); km.value('automatic',_('Automatic (probe during confirmed gateway outages)')); km.value('always',_('Always probe the gateway'));
-		var ki=k.option(form.Value,'interval',_('Probe interval (seconds)')); ki.datatype='range(1,3600)';
-		var kh=k.option(form.Value,'automatic_hold',_('Automatic probing hold (seconds)')); kh.datatype='range(60,86400)';
-		var kl=k.option(form.ListValue,'log_level',_('ARP log level'));
-		kl.value('off',_('Off')); kl.value('anomalies',_('Anomalies only')); kl.value('full',_('Full'));
-		var kp=k.option(form.Value,'log_path',_('ARP log file path'));
-		kp.description=_('Only paths under /tmp/ or /var/log/ are accepted by the daemon.');
-		var kb=k.option(form.Value,'log_max_bytes',_('Maximum ARP log size (bytes)')); kb.datatype='range(8192,1048576)';
-		var ks=k.option(form.Value,'slow_threshold_ms',_('Slow reply threshold (ms)')); ks.datatype='range(10,10000)';
+		var ak=m.section(form.TypedSection,'arp_keepalive',_('ARP keepalive')); ak.anonymous=true;
+		ak.addremove=false;
+		var mode=ak.option(form.ListValue,'mode',_('Mode'));
+		mode.value('disabled',_('Disabled')); mode.value('automatic',_('Automatic')); mode.value('always',_('Always'));
+		mode.description=_('ARP confirms local gateway reachability only; it does not establish internet availability.');
+		var ai=ak.option(form.Value,'interval',_('Request interval (seconds)')); ai.datatype='range(1,3600)'; ai.depends('mode','automatic'); ai.depends('mode','always');
+		var ah=ak.option(form.Value,'automatic_hold',_('Automatic maintenance after outage (seconds)')); ah.datatype='range(60,86400)'; ah.depends('mode','automatic');
+		var alog=ak.option(form.ListValue,'log_level',_('ARP diagnostic log level'));
+		alog.value('off',_('Off (summary only)')); alog.value('anomalies',_('Anomalies (default)')); alog.value('full',_('Full (every request)'));
+		alog.depends('mode','automatic'); alog.depends('mode','always');
+		var logDependencies=[{mode:'automatic',log_level:'anomalies'},{mode:'automatic',log_level:'full'},{mode:'always',log_level:'anomalies'},{mode:'always',log_level:'full'}];
+		var ap=ak.option(form.Value,'log_path',_('ARP log path')); logDependencies.forEach(function(d){ap.depends(d);});
+		ap.description=_('The backend only accepts paths under /tmp or /var/log. The default uses RAM-backed /tmp.');
+		var ab=ak.option(form.Value,'log_max_bytes',_('ARP log size limit (bytes)')); ab.datatype='range(8192,1048576)'; logDependencies.forEach(function(d){ab.depends(d);});
+		var ast=ak.option(form.Value,'slow_threshold_ms',_('Slow ARP response threshold (ms)')); ast.datatype='range(10,10000)'; logDependencies.forEach(function(d){ast.depends(d);});
 		var current=statusPanel(data[1]);
 		var pauseDuration=E('input',{'type':'number','min':'0','max':'604800','value':'0','class':'cbi-input-text'});
 		var pauseReason=E('input',{'type':'text','maxlength':'160','value':'Planned maintenance','class':'cbi-input-text'});
@@ -118,23 +152,82 @@ return view.extend({
 		var pauseControls=E('div',{'class':'cbi-section'},[E('h3',{},_('Operational pause')),E('p',{},[_('Pause duration in seconds'),': ',pauseDuration,' ',_('0 means until manually resumed')]),E('p',{},[_('Reason'),': ',pauseReason]),E('p',{'class':'cbi-value-description'},_('The reason is recorded in the event history.')),pauseButton,resumeButton,' ',pauseMessage]);
 		function updatePauseControls(status){pauseButton.style.display=!status||status.paused?'none':'';resumeButton.style.display=status&&status.paused?'':'none';pauseButton.disabled=!status;resumeButton.disabled=!status;pauseDuration.disabled=!status||!!status.paused;pauseReason.disabled=!status||!!status.paused;pauseMessage.textContent=status?'':_('Wanguard daemon is unavailable');}
 		updatePauseControls(data[1]);
-		var history=E('div',{'class':'cbi-section'},[E('h3',{},_('Recent events')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},JSON.stringify(data[2].events||[],null,2))]);
-		function arpLogText(arpLog) {
-			var records=(arpLog&&Array.isArray(arpLog.records))?arpLog.records:[];
-			var tail=records.slice(-50);
-			var dropped=(arpLog&&arpLog.dropped_records)?_('Dropped records: ')+arpLog.dropped_records+'\n':'';
-			return dropped+JSON.stringify(tail,null,2);
+		var eventList=E('div',{}), eventMode='summary', selectedEvent=null, currentEvents=[];
+		function eventSummary(ev) {
+			var time=ev.time?new Date(Number(ev.time)*1000).toLocaleString():_('Unknown time');
+			var detail=ev.detail||'';
+			if(detail.length>180) detail=detail.substring(0,177)+'…';
+			return [time,ev.type||_('event'),ev.diagnosis||'',detail].filter(Boolean).join(' — ');
 		}
-		var arpLog=E('div',{'class':'cbi-section'},[E('h3',{},_('ARP keepalive log')),E('p',{'class':'cbi-value-description'},_('Latest 50 records; full log is in the configured log file.')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},arpLogText(data[3]))]);
+		function summaryText(events) { return events.map(eventSummary).join('\n'); }
+		function readableValue(value) { return typeof value === 'string' ? value : JSON.stringify(value, null, 2); }
+		function renderEventFields(ev) {
+			var fields=[];
+			Object.keys(ev||{}).forEach(function(key) {
+				fields.push(E('dt',{},key),E('dd',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},readableValue(ev[key])));
+			});
+			return E('dl',{'class':'wanguard-event-details'},fields);
+		}
+		function renderEvents(events) {
+			while (eventList.firstChild) eventList.removeChild(eventList.firstChild);
+			currentEvents=(events||[]).slice(-500).reverse();
+			var controls=E('div',{'class':'cbi-button-group'},[
+				E('button',{'class':'cbi-button '+(eventMode==='summary'?'cbi-button-action':'cbi-button-neutral'),'type':'button','click':function(){eventMode='summary';selectedEvent=null;renderEvents(events);}},_('Summary')),
+				' ',E('button',{'class':'cbi-button '+(eventMode==='details'?'cbi-button-action':'cbi-button-neutral'),'type':'button','click':function(){eventMode='details';selectedEvent=selectedEvent||currentEvents[0]||null;renderEvents(events);}},_('Details'))
+			]);
+			eventList.appendChild(controls);
+			eventList.appendChild(E('p',{},[copyControl(_('Copy summary'),function(){return summaryText(currentEvents);}), ' ', copyControl(_('Copy full JSON'),function(){return JSON.stringify(events||[],null,2);})]));
+			var rows=E('div',{});
+			currentEvents.forEach(function(ev) {
+				var row=E('div',{'class':'wanguard-event-row'},[E('span',{},eventSummary(ev)), ' ', E('button',{'class':'cbi-button cbi-button-link','type':'button','click':function(){eventMode='details';selectedEvent=ev;renderEvents(events);}},_('Details'))]);
+				rows.appendChild(row);
+			});
+			eventList.appendChild(rows);
+			if(eventMode==='details'&&selectedEvent) {
+				var full=JSON.stringify(selectedEvent,null,2);
+				var raw=E('details',{},[E('summary',{},_('Raw JSON')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},full)]);
+				eventList.appendChild(E('section',{'class':'wanguard-event-selected'},[E('h4',{},eventSummary(selectedEvent)),copyControl(_('Copy event'),function(){return full;}),renderEventFields(selectedEvent),raw]));
+			}
+		}
+		renderEvents(data[2].events||[]);
+		var history=E('div',{'class':'cbi-section'},[E('h3',{},_('Recent events (summary; expand for full evidence)')),eventList]);
+		var arpPanel=E('div',{'class':'cbi-section'});
+		function renderArp(status, log, events) {
+			while (arpPanel.firstChild) arpPanel.removeChild(arpPanel.firstChild);
+			var a=status&&status.arp_keepalive||{};
+			var logData=log&&Array.isArray(log.records)?log.records:[];
+			var all=JSON.stringify(logData,null,2);
+			var summary=[_('Mode/state: ')+(a.mode||'disabled')+' / '+(a.state||'unknown'),_('Active: ')+(a.active?_('yes'):_('no')),_('Gateway: ')+(a.device||'—')+' '+(a.source_ipv4||'')+' → '+(a.gateway_ipv4||''),_('Gateway MAC: ')+(a.gateway_mac||_('unknown')),_('Requests / replies / timeouts: ')+(a.requests_sent||0)+' / '+(a.responses_received||0)+' / '+(a.timeouts||0)].join('\n');
+			arpPanel.appendChild(E('h3',{},_('ARP keepalive')));
+			arpPanel.appendChild(E('p',{},[E('strong',{},_('Mode/state: ')),(a.mode||'disabled')+' / '+(a.state||'unknown'),a.active?' — '+_('actively sending requests'):'']));
+			arpPanel.appendChild(E('p',{},[E('strong',{},_('Gateway: ')),(a.device||'—')+' '+(a.source_ipv4||'')+' → '+(a.gateway_ipv4||'')+' ('+(a.gateway_mac||'MAC unknown')+')']));
+			arpPanel.appendChild(E('p',{},[E('strong',{},_('Requests / replies / timeouts: ')),(a.requests_sent||0)+' / '+(a.responses_received||0)+' / '+(a.timeouts||0)]));
+			arpPanel.appendChild(E('p',{},_('An ARP reply proves local layer-2 gateway reachability, not internet connectivity.')));
+			arpPanel.appendChild(copyControl(_('Copy ARP summary'),function(){return summary;}));
+			arpPanel.appendChild(E('h4',{},_('ARP keepalive log')));
+			arpPanel.appendChild(copyControl(_('Copy retained log'),function(){return all;}));
+			var download=E('button',{'class':'cbi-button cbi-button-neutral','type':'button','click':function(){var blob=new Blob([all+'\n'],{type:'application/json'});var link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='wanguard-arp-log.json';link.click();URL.revokeObjectURL(link.href);}},_('Export retained log'));
+			arpPanel.appendChild(download);
+			var records=E('div',{}); logData.forEach(function(rec){
+				var stamp=Number(rec.sent_at_ms||rec.time_ms||0), nearest=null, delta=300001;
+				(events||[]).forEach(function(ev){var eventStamp=Number(ev.time||0)*1000;var distance=Math.abs(eventStamp-stamp);if(stamp&&eventStamp&&distance<delta){nearest=ev;delta=distance;}});
+				var relation=nearest&&delta<=300000?_('Nearby Wanguard event: %s (%s seconds); timing correlation only, not proof of cause.').format(nearest.type||_('event'),Math.round(delta/1000)):_('No Wanguard event within five minutes.');
+				var rawRecord=JSON.stringify(rec,null,2), fields=renderEventFields(rec);
+				var recordDetails=E('details',{},[E('summary',{},(stamp?new Date(stamp).toLocaleString():'')+' — '+(rec.event||rec.result||'record')+' — '+(rec.device||'')+' '+(rec.gateway_ipv4||'')),E('p',{},relation),copyControl(_('Copy event'),function(){return rawRecord;}),fields,E('details',{},[E('summary',{},_('Raw JSON')),E('pre',{'style':'white-space:pre-wrap;overflow-wrap:anywhere'},rawRecord)])]);
+				records.appendChild(recordDetails);
+			});
+			arpPanel.appendChild(records);
+		}
+		renderArp(data[1],data[3],data[2].events||[]);
 		var statusTab=E('div',{'data-tab':'status','data-tab-title':_('Status'),'data-tab-active':'true'},current);
 		var pauseTab=E('div',{'data-tab':'pause','data-tab-title':_('Pause')},pauseControls);
 		var historyTab=E('div',{'data-tab':'history','data-tab-title':_('Events')},history);
-		var arpLogTab=E('div',{'data-tab':'arplog','data-tab-title':_('ARP log')},arpLog);
+		var arpTab=E('div',{'data-tab':'arp','data-tab-title':_('ARP log')},arpPanel);
 		var settingsTab=E('div',{'data-tab':'settings','data-tab-title':_('Settings')});
-		poll.add(function(){return Promise.all([safeCall(callStatus,null),safeCall(callHistory,{events:[]}),safeCall(callArpLog,{records:[]})]).then(function(v){statusTab.replaceChild(statusPanel(v[0]),current);current=statusTab.firstChild;updatePauseControls(v[0]);history.children[1].textContent=JSON.stringify(v[1].events||[],null,2);arpLog.children[2].textContent=arpLogText(v[2]);});});
+		poll.add(function(){return Promise.all([safeCall(callStatus,null),safeCall(callHistory,{events:[]}),safeCall(callArpLog,{records:[]})]).then(function(v){statusTab.replaceChild(statusPanel(v[0]),current);current=statusTab.firstChild;updatePauseControls(v[0]);renderEvents(v[1].events||[]);renderArp(v[0],v[2],v[1].events||[]);});});
 		return m.render().then(function(settings){
 			settingsTab.appendChild(settings);
-			var tabs=E('div',{},[statusTab,pauseTab,historyTab,arpLogTab,settingsTab]);
+			var tabs=E('div',{},[statusTab,pauseTab,historyTab,arpTab,settingsTab]);
 			window.requestAnimationFrame(function(){
 				if(!tabs.isConnected)
 					return;
