@@ -82,6 +82,7 @@ actions are `none`, `ifdown_ifup`, and `reboot`. The daemon exposes:
 ```sh
 ubus call wanguard status
 ubus call wanguard history
+ubus call wanguard arp_log
 ubus call wanguard reload
 ubus call wanguard pause '{"duration":300,"reason":"WAN maintenance"}'
 ubus call wanguard resume '{"reason":"maintenance complete"}'

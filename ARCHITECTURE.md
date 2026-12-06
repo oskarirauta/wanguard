@@ -50,8 +50,9 @@ action disabled.
 - ubus interface status and recovery calls use asynchronous requests. Native
   ICMP and DNS probes run in a worker thread; uloop remains available to serve
   LuCI and status requests while probes wait for network replies.
-- ubus exposes status, history, configuration reload, and monitoring pause
-  and resume. LuCI consumes that API; it does not maintain a second state store.
+- ubus exposes status, history, ARP keepalive log, configuration reload, and
+  monitoring pause and resume. LuCI consumes that API; it does not maintain a
+  second state store.
 
 ## Persistence and events
 

@@ -52,6 +52,13 @@ use its ubus `reload` method or restart that process after editing UCI.
 | `history.limits.persistent_max_events` | Maximum records retained in that file | `500` |
 | `history.limits.persistent_max_bytes` | Maximum file size, bytes | `262144` |
 | `alert.local.pcspeaker` | Optional local PC-speaker alarm | `0` |
+| `arp_keepalive.keepalive.mode` | `disabled`, `automatic`, or `always` | `disabled` |
+| `arp_keepalive.keepalive.interval` | Seconds between ARP queries | `5` |
+| `arp_keepalive.keepalive.automatic_hold` | Probing hold after a confirmed gateway outage, seconds | `1800` |
+| `arp_keepalive.keepalive.log_level` | `off`, `anomalies`, or `full` | `anomalies` |
+| `arp_keepalive.keepalive.log_path` | ARP log file (only under `/tmp/` or `/var/log/`) | `/tmp/wanguard-arp.log` |
+| `arp_keepalive.keepalive.log_max_bytes` | Maximum ARP log size, bytes | `262144` |
+| `arp_keepalive.keepalive.slow_threshold_ms` | RTT reported as slow, milliseconds | `250` |
 
 On a successful reload, Wanguard applies the new configuration as a unit.
 An invalid or unreadable configuration leaves the previous settings active
@@ -76,6 +83,17 @@ until Wanguard confirms a healthy connection, even if the previous reboot
 request was not acknowledged. If the daemon cannot safely create the marker,
 it blocks the automatic reboot and logs a warning. The marker needs writable
 storage under `/etc` that survives a reboot.
+
+### ARP keepalive
+
+Gateway ARP keepalive is off by default. In `automatic` mode, a confirmed
+gateway outage starts ARP probing of the configured gateway for the hold
+period; in `always` mode, probing runs whenever the WAN link is an eligible
+Ethernet IPv4 gateway, even with monitoring disabled. Probing never triggers
+recovery on its own; it records gateway reachability evidence alongside the
+diagnosis. `status` reports the keepalive state and counters under
+`arp_keepalive`, and `arp_log` returns recent log records. Only Ethernet
+WAN links qualify; PPP and similar links report `not_applicable`.
 
 ### Persistent event history
 
@@ -116,6 +134,7 @@ The daemon exposes these methods:
 ```sh
 ubus call wanguard status
 ubus call wanguard history
+ubus call wanguard arp_log
 ubus call wanguard reload
 ubus call wanguard pause '{"duration":300,"reason":"WAN maintenance"}'
 ubus call wanguard resume '{"reason":"maintenance complete"}'
