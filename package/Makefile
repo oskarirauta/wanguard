@@ -1,9 +1,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=wanguard
-PKG_VERSION:=0.9.5
+PKG_VERSION:=0.9.6
 PKG_RELEASE:=1
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
+
+PKG_MAINTAINER:=Oskari Rauta <oskari.rauta@gmail.com>
+PKG_LICENSE:=MIT
+PKG_LICENSE_FILES:=LICENSE
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -11,6 +15,7 @@ define Package/wanguard
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WAN connection monitor with bounded recovery
+  URL:=https://github.com/oskarirauta/wanguard
   DEPENDS:=+libubus +libubox +libblobmsg-json +libstdcpp
 endef
 
@@ -27,16 +32,25 @@ define Build/Prepare
 	cp -r $(CURDIR)/../src $(CURDIR)/../json $(CURDIR)/../ubus $(CURDIR)/../logger $(CURDIR)/../syslog $(CURDIR)/../signal $(CURDIR)/../uci $(CURDIR)/../common $(CURDIR)/../usage $(CURDIR)/Makefile $(PKG_BUILD_DIR)/
 endef
 
+define Package/wanguard/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+/usr/libexec/wanguard-config-migrate || exit 1
+exit 0
+endef
+
 define Build/Compile
-	$(MAKE) -C $(PKG_BUILD_DIR) CXX="$(TARGET_CXX)" CXXFLAGS="$(TARGET_CXXFLAGS) -std=c++20 -Wno-unused-parameter -Wno-ignored-qualifiers" LDFLAGS="$(TARGET_LDFLAGS)" wanguardd
+	$(MAKE) -C $(PKG_BUILD_DIR) CXX="$(TARGET_CXX)" CXXFLAGS="$(TARGET_CXXFLAGS) -std=c++20 -pthread -Wno-unused-parameter -Wno-ignored-qualifiers" LDFLAGS="$(TARGET_LDFLAGS) -pthread" wanguardd
 endef
 
 define Package/wanguard/install
-	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/init.d $(1)/etc/config $(1)/etc/uci-defaults $(1)/usr/share/rpcd/acl.d $(1)/usr/share/wanguard
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/libexec $(1)/etc/init.d $(1)/etc/config $(1)/etc/uci-defaults $(1)/usr/share/rpcd/acl.d $(1)/usr/share/wanguard
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/wanguardd $(1)/usr/sbin/
 	$(INSTALL_BIN) ./files/wanguard.init $(1)/etc/init.d/wanguard
 	$(INSTALL_CONF) ./files/wanguard.config $(1)/etc/config/wanguard
 	$(INSTALL_DATA) ./files/50-wanguard $(1)/etc/uci-defaults/50-wanguard
+	$(INSTALL_BIN) ./files/wanguard-config-migrate $(1)/usr/libexec/
+	$(INSTALL_BIN) ./files/95-wanguard-arp-config $(1)/etc/uci-defaults/
 	$(INSTALL_DATA) ./files/wanguard-acl.json $(1)/usr/share/rpcd/acl.d/wanguard.json
 	$(INSTALL_DATA) ./files/wanguard.config $(1)/usr/share/wanguard/wanguard.config.example
 endef
