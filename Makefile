@@ -60,7 +60,7 @@ $(OBJS_DIR)/coverage-test: tests/coverage.cpp src/coverage.hpp
 $(OBJS_DIR)/config-bootstrap-test: tests/config_bootstrap.cpp src/config_bootstrap.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
 
-$(OBJS_DIR)/arp-keepalive-test: tests/arp_keepalive.cpp src/arp_keepalive.cpp src/arp_keepalive.hpp
+$(OBJS_DIR)/arp-keepalive-test: tests/arp_keepalive.cpp src/arp_keepalive.cpp src/arp_keepalive.hpp $(JSON_OBJS)
 	$(CXX) $(CXXFLAGS) -Isrc -Ijson/include -pthread -o $@ tests/arp_keepalive.cpp src/arp_keepalive.cpp $(JSON_OBJS)
 
 test-arp-keepalive: $(OBJS_DIR)/arp-keepalive-test
