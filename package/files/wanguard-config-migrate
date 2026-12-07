@@ -42,6 +42,7 @@ set_default() {
 
 set_default mode disabled
 set_default interval 1
+set_default requests_per_cycle 1
 set_default automatic_hold 1800
 set_default log_level anomalies
 set_default log_path /tmp/wanguard-arp.log

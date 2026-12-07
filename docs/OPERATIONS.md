@@ -1,5 +1,13 @@
 # Wanguard operations and maintenance
 
+## Versioning and releases
+
+Wanguard remains in beta throughout the `0.9.x` series; the patch component may
+increase beyond 9 (for example, `0.9.11` or `0.9.20`). Do not promote the
+project to `1.0.0` unless the project owner explicitly approves that release.
+Release archives must identify an exact source revision and exclude local
+build outputs.
+
 Wanguard is an OpenWrt WAN monitor. It gathers evidence from netifd, Linux
 network interfaces, rtnetlink, native ICMP, and native UDP DNS probes. The
 daemon owns the monitoring state; LuCI displays that state and edits UCI
@@ -53,7 +61,8 @@ use its ubus `reload` method or restart that process after editing UCI.
 | `history.limits.persistent_max_bytes` | Maximum file size, bytes | `262144` |
 | `alert.local.pcspeaker` | Optional local PC-speaker alarm | `0` |
 | `arp_keepalive.keepalive.mode` | `disabled`, `automatic`, or `always` | `disabled` |
-| `arp_keepalive.keepalive.interval` | Seconds between ARP queries | `1` for new configurations; existing explicit values are preserved |
+| `arp_keepalive.keepalive.interval` | Seconds between ARP cycles | `1` for new configurations; existing explicit values are preserved |
+| `arp_keepalive.keepalive.requests_per_cycle` | Requests per cycle, 1–5 | `1`
 | `arp_keepalive.keepalive.automatic_hold` | Probing hold after a confirmed gateway outage, seconds | `1800` |
 | `arp_keepalive.keepalive.log_level` | `off`, `anomalies`, or `full` | `anomalies` |
 | `arp_keepalive.keepalive.log_path` | ARP log file (only under `/tmp/` or `/var/log/`) | `/tmp/wanguard-arp.log` |

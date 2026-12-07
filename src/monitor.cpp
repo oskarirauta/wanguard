@@ -80,6 +80,7 @@ const std::string& fallback_config() {
 		"config arp_keepalive 'keepalive'\n"
 		"\toption mode 'disabled'\n"
 		"\toption interval '1'\n"
+		"\toption requests_per_cycle '1'\n"
 		"\toption automatic_hold '1800'\n"
 		"\toption log_level 'anomalies'\n"
 		"\toption log_path '/tmp/wanguard-arp.log'\n"
@@ -353,6 +354,7 @@ bool Monitor::reload(std::string& error) {
 		candidate.arp_keepalive_mode=option(p,"arp_keepalive","keepalive","mode","disabled");
 		if(candidate.arp_keepalive_mode!="disabled" && candidate.arp_keepalive_mode!="automatic" && candidate.arp_keepalive_mode!="always") candidate.arp_keepalive_mode="disabled";
 		candidate.arp_keepalive_interval=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","interval","1"),1),1,3600);
+		candidate.arp_keepalive_requests_per_cycle=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","requests_per_cycle","1"),1),1,5);
 		candidate.arp_keepalive_hold=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","automatic_hold","1800"),1800),60,86400);
 		candidate.arp_keepalive_log_level=option(p,"arp_keepalive","keepalive","log_level","anomalies");
 		if(candidate.arp_keepalive_log_level!="off" && candidate.arp_keepalive_log_level!="anomalies" && candidate.arp_keepalive_log_level!="full") candidate.arp_keepalive_log_level="anomalies";
@@ -478,6 +480,7 @@ void Monitor::update_arp_from_status(const JSON& status, bool trigger, const JSO
 	}
 	ArpKeepaliveConfig config;
 	config.mode=cfg.arp_keepalive_mode; config.interval_seconds=cfg.arp_keepalive_interval;
+	config.requests_per_cycle=cfg.arp_keepalive_requests_per_cycle;
 	config.automatic_hold_seconds=cfg.arp_keepalive_hold; config.log_level=cfg.arp_keepalive_log_level;
 	config.log_path=cfg.arp_keepalive_log_path; config.log_max_bytes=cfg.arp_keepalive_log_bytes;
 	config.slow_threshold_ms=cfg.arp_keepalive_slow_ms;
@@ -1390,6 +1393,7 @@ bool Monitor::start_session(std::string& error) {
 	while (historical_sessions.size() > 32) historical_sessions.erase(0);
 	session_started_at_ms = wall_ms;
 	session_id = session_identifier(wall_ms);
+	if (cfg.enabled) next_check = std::chrono::steady_clock::now();
 	session_confirmed_baseline = outage_statistics.confirmed_total();
 	session_recovered_baseline = outage_statistics.recovered_total();
 	session_downtime_baseline_ms = outage_statistics.downtime_total_ms();
@@ -1435,6 +1439,7 @@ bool Monitor::reset_history(std::string& error) {
 	if (was_active && diagnosis_conclusive)
 		outage_statistics.observe(true, true, wall_ms, now, active_diagnosis);
 	session_started_at_ms = wall_ms; session_id = session_identifier(wall_ms);
+	if (cfg.enabled) next_check = now;
 	session_confirmed_baseline = session_recovered_baseline = session_downtime_baseline_ms = 0;
 	session_arp_requests_baseline = session_arp_replies_baseline = session_arp_timeouts_baseline = session_arp_errors_baseline = 0;
 	persistent_coverage.set_arp_context(arp_keepalive.active(), cfg.arp_keepalive_mode, wall_ms);

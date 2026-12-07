@@ -248,6 +248,15 @@ bool ArpKeepalive::reset_history(std::string& error) {
 	rtt_count_ = 0; rtt_total_ms_ = 0; last_rtt_ms_ = max_rtt_ms_ = -1;
 	rtt_samples_ms_.clear(); last_request_sent_at_ms_ = last_valid_response_at_ms_ = 0;
 	period_requests_start_ = period_responses_start_ = period_timeouts_start_ = period_errors_start_ = 0;
+	period_cycles_completed_start_ = cycles_completed_;
+	period_cycles_successful_start_ = cycles_successful_;
+	period_cycles_partial_start_ = cycles_partial_;
+	period_cycles_failed_start_ = cycles_failed_;
+	cycles_completed_ = cycles_successful_ = cycles_partial_ = cycles_failed_ = 0;
+	cycle_replies_ = cycle_timeouts_ = cycle_errors_ = cycle_requests_sent_ = 0;
+	cycle_rtt_total_ms_ = 0; cycle_min_rtt_ms_ = cycle_max_rtt_ms_ = -1;
+	pending_ = Pending{}; cycle_active_ = false; cycle_records_.clear();
+	if (active_) next_send_ = Clock::now();
 	period_outages_ = outages_before_active_ = outages_while_active_ = recoveries_after_activation_ = 0;
 	activity_periods_ = JSON(std::vector<JSON>{});
 	incident_history_ = JSON(std::vector<JSON>{});
@@ -267,6 +276,10 @@ bool ArpKeepalive::reset_history(std::string& error) {
 		current_activity_period_["source_ipv4"] = source_ipv4_;
 		current_activity_period_["gateway_ipv4"] = gateway_ipv4_;
 		period_requests_start_ = period_responses_start_ = period_timeouts_start_ = period_errors_start_ = requests_sent_;
+		period_cycles_completed_start_ = cycles_completed_;
+		period_cycles_successful_start_ = cycles_successful_;
+		period_cycles_partial_start_ = cycles_partial_;
+		period_cycles_failed_start_ = cycles_failed_;
 		period_outages_ = 0;
 	}
 	error.clear();
@@ -362,6 +375,9 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 		// Match BusyBox arping: start every activity with broadcast and use a
 		// unicast target only after receiving a valid ARP reply in this period.
 		observed_mac_.clear();
+		cycle_active_ = false;
+		cycle_attempted_ = cycle_completed_ = 0;
+		cycle_records_.clear();
 		current_activity_period_["started_at_ms"] = wall_ms;
 		current_activity_period_["activation_reason"] = reason;
 		current_activity_period_["mode"] = config_.mode;
@@ -375,6 +391,10 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 		period_timeouts_start_ = timeouts_;
 		period_errors_start_ = errors_;
 		period_outages_ = 0;
+		period_cycles_completed_start_ = cycles_completed_;
+		period_cycles_successful_start_ = cycles_successful_;
+		period_cycles_partial_start_ = cycles_partial_;
+		period_cycles_failed_start_ = cycles_failed_;
 		next_send_ = now;
 		log_transition("activated", reason, wall_ms, original);
 		if (incident_active_) {
@@ -382,8 +402,10 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 			incident_["keepalive_activation_reason"] = reason;
 		}
 	} else {
+		interrupt_cycle(reason, wall_ms);
 		state_ = applicable_ ? "inactive" : "not_applicable";
 		state_reason_ = reason;
+		cycle_active_ = false; cycle_records_.clear();
 		disabled_at_ms_ = wall_ms;
 		disabled_at_ = static_cast<std::time_t>(wall_ms / 1000);
 		current_activity_period_["ended_at_ms"] = wall_ms;
@@ -393,6 +415,10 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 		current_activity_period_["timeouts"] = timeouts_ - period_timeouts_start_;
 		current_activity_period_["errors"] = errors_ - period_errors_start_;
 		current_activity_period_["new_outages"] = period_outages_;
+		current_activity_period_["cycles_completed"] = cycles_completed_ - period_cycles_completed_start_;
+		current_activity_period_["cycles_successful"] = cycles_successful_ - period_cycles_successful_start_;
+		current_activity_period_["cycles_partial"] = cycles_partial_ - period_cycles_partial_start_;
+		current_activity_period_["cycles_failed"] = cycles_failed_ - period_cycles_failed_start_;
 		activity_periods_.append(current_activity_period_);
 		while (activity_periods_.size() > 128) activity_periods_.erase(0);
 		log_transition("deactivated", reason, wall_ms);
@@ -416,8 +442,14 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 	next.automatic_hold_seconds = std::clamp(next.automatic_hold_seconds, 60, 86400);
 	next.log_max_bytes = std::clamp(next.log_max_bytes, 8192, 1048576);
 	next.slow_threshold_ms = std::clamp(next.slow_threshold_ms, 10, 10000);
+	next.requests_per_cycle = std::clamp(next.requests_per_cycle, 1, 5);
 	const bool changed_target = device != device_ || source_ipv4 != source_ipv4_ || gateway_ipv4 != gateway_ipv4_;
+	const bool changed_cycle_size = next.requests_per_cycle != config_.requests_per_cycle;
 	const std::string old_device = device_, old_source = source_ipv4_, old_gateway = gateway_ipv4_;
+	if (active_ && changed_cycle_size) {
+		interrupt_cycle("requests per cycle changed", wall_ms);
+		next_send_ = now;
+	}
 	config_ = std::move(next);
 	device_ = device;
 	source_ipv4_ = source_ipv4;
@@ -428,8 +460,12 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 		// Neighbour-cache state is not a fresh ARP response for this activity.
 		// Learn unicast destinations only from a validated reply on our socket.
 		observed_mac_.clear();
-		if (active_)
+		if (active_) {
+			interrupt_cycle("ARP target changed", wall_ms);
 			close_socket();
+			cycle_active_ = false;
+			cycle_records_.clear();
+		}
 		if (!old_device.empty() && (old_device != device_ || old_source != source_ipv4_ || old_gateway != gateway_ipv4_))
 			log_transition("target_changed", "WAN device, source address, or gateway changed", wall_ms);
 	}
@@ -505,14 +541,22 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 }
 
 void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
-	if (fd_ < 0 || pending_.valid)
+	if (fd_ < 0 || pending_.valid || !cycle_active_ || cycle_attempted_ >= config_.requests_per_cycle)
 		return;
+	const int cycle_index = cycle_attempted_ + 1;
 	in_addr source{}, target{};
 	if (inet_pton(AF_INET, source_ipv4_.c_str(), &source) != 1 || inet_pton(AF_INET, gateway_ipv4_.c_str(), &target) != 1) {
 		last_error_ = "invalid IPv4 source or gateway address";
 		++errors_;
-		log_transition("send_error", last_error_, wall_ms);
-		next_send_ = now + std::chrono::seconds(config_.interval_seconds);
+		JSON record; record["event"] = "arp_query"; record["result"] = "send_error";
+		record["error"] = last_error_; record["mode"] = config_.mode;
+		record["device"] = device_; record["source_ipv4"] = source_ipv4_; record["gateway_ipv4"] = gateway_ipv4_;
+		record["cycle_id"] = cycle_id_; record["cycle_index"] = cycle_index;
+		record["requests_expected"] = config_.requests_per_cycle;
+		++cycle_attempted_; ++cycle_completed_; ++cycle_errors_;
+		record_cycle_result(record, true, now, wall_ms);
+		next_send_ = cycle_attempted_ < config_.requests_per_cycle ? now + std::chrono::milliseconds(100) : now;
+		if (cycle_attempted_ >= config_.requests_per_cycle) finish_cycle(now, wall_ms);
 		return;
 	}
 	std::array<unsigned char, ethernet_arp_size> packet{};
@@ -531,7 +575,15 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 	if (!parse_mac(local_mac_, local)) {
 		++errors_;
 		last_error_ = "invalid local Ethernet address";
-		next_send_ = now + std::chrono::seconds(config_.interval_seconds);
+		JSON record; record["event"] = "arp_query"; record["result"] = "send_error";
+		record["error"] = last_error_; record["mode"] = config_.mode;
+		record["device"] = device_; record["source_ipv4"] = source_ipv4_; record["gateway_ipv4"] = gateway_ipv4_;
+		record["cycle_id"] = cycle_id_; record["cycle_index"] = cycle_index;
+		record["requests_expected"] = config_.requests_per_cycle;
+		++cycle_attempted_; ++cycle_completed_; ++cycle_errors_;
+		record_cycle_result(record, true, now, wall_ms);
+		next_send_ = cycle_attempted_ < config_.requests_per_cycle ? now + std::chrono::milliseconds(100) : now;
+		if (cycle_attempted_ >= config_.requests_per_cycle) finish_cycle(now, wall_ms);
 		return;
 	}
 	std::memcpy(packet.data() + 6, local, 6);
@@ -567,20 +619,29 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 		record["error"] = last_error_; record["error_code"] = error; record["device"] = device_;
 		record["source_ipv4"] = source_ipv4_; record["gateway_ipv4"] = gateway_ipv4_;
 		record["query_type"] = query_type; record["mode"] = config_.mode;
-		log_record(record, true);
-		next_send_ = now + std::chrono::seconds(config_.interval_seconds);
+		record["cycle_id"] = cycle_id_; record["cycle_index"] = cycle_index;
+		record["requests_expected"] = config_.requests_per_cycle;
+		++cycle_attempted_; ++cycle_completed_; ++cycle_errors_;
+		record_cycle_result(record, true, now, wall_ms);
+		next_send_ = cycle_attempted_ < config_.requests_per_cycle ? now + std::chrono::milliseconds(100) : now;
+		if (cycle_attempted_ >= config_.requests_per_cycle) finish_cycle(now, wall_ms);
 		return;
 	}
+	++cycle_attempted_;
+	++cycle_requests_sent_;
 	++requests_sent_;
 	last_request_sent_at_ms_ = send_realtime_ns / 1000000;
 	++sequence_;
 	pending_.valid = true;
 	pending_.sequence = sequence_;
+	pending_.cycle_id = cycle_id_;
+	pending_.cycle_index = cycle_index;
+		pending_.cycle_expected = config_.requests_per_cycle;
 	pending_.sent_at = send_steady;
 	pending_.sent_wall_ms = send_realtime_ns / 1000000;
 	pending_.sent_realtime_ns = send_realtime_ns;
 	pending_.query_type = query_type;
-	next_send_ = now + std::chrono::seconds(config_.interval_seconds);
+	next_send_ = cycle_attempted_ < config_.requests_per_cycle ? now + std::chrono::milliseconds(100) : now;
 	if (incident_active_ && !incident_.contains("first_arp_query_sent_at_ms"))
 		incident_["first_arp_query_sent_at_ms"] = send_realtime_ns / 1000000;
 }
@@ -599,6 +660,9 @@ void ArpKeepalive::finish_pending(const std::string& result, int error, const st
 	JSON record;
 	record["event"] = "arp_query";
 	record["sequence"] = pending_.sequence;
+	record["cycle_id"] = pending_.cycle_id;
+	record["cycle_index"] = pending_.cycle_index;
+	record["requests_expected"] = pending_.cycle_expected;
 	record["sent_at_ms"] = pending_.sent_wall_ms;
 	record["response_at_ms"] = result == "reply" ? wall_ms : 0;
 	record["rtt_ms"] = result == "reply" ? elapsed : -1;
@@ -638,23 +702,97 @@ void ArpKeepalive::finish_pending(const std::string& result, int error, const st
 			incident_["first_valid_arp_reply_at_ms"] = wall_ms;
 		if (incident_active_ && !incident_.contains("gateway_arp_reachable_again_at_ms"))
 			incident_["gateway_arp_reachable_again_at_ms"] = wall_ms;
-		if (elapsed > config_.slow_threshold_ms)
-			log_record(record, true);
-		else
-			log_record(record, false);
+		++cycle_replies_;
+		cycle_rtt_total_ms_ += elapsed;
+		cycle_min_rtt_ms_ = cycle_min_rtt_ms_ < 0 ? elapsed : std::min(cycle_min_rtt_ms_, elapsed);
+		cycle_max_rtt_ms_ = std::max(cycle_max_rtt_ms_, elapsed);
+		++cycle_completed_;
+		record_cycle_result(record, elapsed > config_.slow_threshold_ms, now, wall_ms);
 	} else if (result == "timeout") {
 		++timeouts_;
+		++cycle_timeouts_;
+		++cycle_completed_;
 		last_error_ = "ARP reply timeout";
-		log_record(record, true);
+		record_cycle_result(record, true, now, wall_ms);
 		// A learned peer may have changed address while we were probing.
 		// Retry discovery with broadcast after a unicast timeout.
 		if (pending_.query_type == "unicast") observed_mac_.clear();
 	} else {
 		++errors_;
+		++cycle_errors_;
+		++cycle_completed_;
 		last_error_ = error ? std::strerror(error) : result;
-		log_record(record, true);
+		record_cycle_result(record, true, now, wall_ms);
 	}
 	pending_ = Pending{};
+	if (cycle_completed_ >= config_.requests_per_cycle)
+		finish_cycle(now, wall_ms);
+	else
+		next_send_ = now + std::chrono::milliseconds(100);
+}
+
+void ArpKeepalive::record_cycle_result(const JSON& record, bool anomaly, Clock::time_point now, std::int64_t wall_ms) {
+	cycle_anomaly_ = cycle_anomaly_ || anomaly;
+	cycle_records_.push_back(record);
+	if (config_.log_level == "full")
+		log_record(record, true);
+	(void)now; (void)wall_ms;
+}
+
+void ArpKeepalive::finish_cycle(Clock::time_point now, std::int64_t wall_ms) {
+	if (!cycle_active_ || cycle_completed_ < config_.requests_per_cycle)
+		return;
+	++cycles_completed_;
+	if (cycle_replies_ == static_cast<std::uint64_t>(config_.requests_per_cycle) && cycle_errors_ == 0 && cycle_timeouts_ == 0)
+		++cycles_successful_;
+	else if (cycle_replies_ > 0)
+		++cycles_partial_;
+	else
+		++cycles_failed_;
+	if (config_.log_level == "anomalies" && cycle_anomaly_) {
+		for (auto& record : cycle_records_)
+			log_record(record, true);
+	}
+	JSON summary; summary["event"] = "arp_cycle"; summary["cycle_id"] = cycle_id_;
+	summary["started_at_ms"] = cycle_started_wall_ms_;
+	summary["ended_at_ms"] = wall_ms;
+	summary["requests_expected"] = config_.requests_per_cycle; summary["requests_attempted"] = cycle_attempted_;
+	summary["requests_sent"] = cycle_requests_sent_;
+	summary["replies"] = cycle_replies_; summary["timeouts"] = cycle_timeouts_; summary["errors"] = cycle_errors_;
+	summary["minimum_rtt_ms"] = cycle_min_rtt_ms_;
+	summary["average_rtt_ms"] = cycle_replies_ ? static_cast<double>(cycle_rtt_total_ms_ / cycle_replies_) : -1.0;
+	summary["maximum_rtt_ms"] = cycle_max_rtt_ms_;
+	summary["result"] = cycle_replies_ == static_cast<std::uint64_t>(config_.requests_per_cycle) && !cycle_errors_ && !cycle_timeouts_ ? "success" :
+		(cycle_replies_ ? "partial" : "failed");
+	if (config_.log_level == "anomalies" && cycle_anomaly_) log_record(summary, true);
+	cycle_active_ = false;
+	cycle_records_.clear();
+	const auto scheduled = cycle_started_ + std::chrono::seconds(config_.interval_seconds);
+	next_send_ = scheduled > now ? scheduled : now + std::chrono::seconds(config_.interval_seconds);
+	(void)wall_ms;
+}
+
+void ArpKeepalive::interrupt_cycle(const std::string& reason, std::int64_t wall_ms) {
+	if (!cycle_active_)
+		return;
+	if (cycle_attempted_ > 0) {
+		JSON record; record["event"] = "arp_cycle_interrupted"; record["cycle_id"] = cycle_id_;
+		record["started_at_ms"] = cycle_started_wall_ms_; record["ended_at_ms"] = wall_ms;
+		record["requests_expected"] = config_.requests_per_cycle; record["requests_attempted"] = cycle_attempted_;
+		record["requests_sent"] = cycle_requests_sent_; record["replies"] = cycle_replies_;
+		record["timeouts"] = cycle_timeouts_; record["errors"] = cycle_errors_;
+		record["minimum_rtt_ms"] = cycle_min_rtt_ms_;
+		record["average_rtt_ms"] = cycle_replies_ ? static_cast<double>(cycle_rtt_total_ms_ / cycle_replies_) : -1.0;
+		record["maximum_rtt_ms"] = cycle_max_rtt_ms_; record["result"] = "interrupted";
+		record["reason"] = reason; record["device"] = device_; record["source_ipv4"] = source_ipv4_;
+		record["gateway_ipv4"] = gateway_ipv4_; record["mode"] = config_.mode;
+		log_record(record, true);
+	}
+	// An interrupted request is neither a timeout nor allowed to block a later
+	// cycle after reactivation or a target/configuration change.
+	pending_ = Pending{};
+	cycle_active_ = false;
+	cycle_records_.clear();
 }
 
 void ArpKeepalive::receive_replies(Clock::time_point now, std::int64_t wall_ms) {
@@ -718,7 +856,20 @@ void ArpKeepalive::tick(Clock::time_point now, std::int64_t wall_ms) {
 	if (!active_)
 		return;
 	receive_replies(now, wall_ms);
-	if (active_ && !pending_.valid && now >= next_send_)
+	if (!active_ || pending_.valid || now < next_send_)
+		return;
+	if (!cycle_active_) {
+		cycle_active_ = true;
+		cycle_started_ = now;
+		cycle_started_wall_ms_ = wall_ms;
+		cycle_id_ = std::max(cycle_id_ + 1, static_cast<std::uint64_t>(std::max<std::int64_t>(wall_ms, 0)) * 1000);
+		cycle_attempted_ = cycle_completed_ = 0;
+		cycle_replies_ = cycle_timeouts_ = cycle_errors_ = cycle_requests_sent_ = 0;
+		cycle_rtt_total_ms_ = 0; cycle_min_rtt_ms_ = cycle_max_rtt_ms_ = -1;
+		cycle_anomaly_ = false;
+		cycle_records_.clear();
+	}
+	if (cycle_attempted_ < config_.requests_per_cycle)
 		send_query(now, wall_ms);
 }
 
@@ -774,6 +925,20 @@ JSON ArpKeepalive::status(Clock::time_point now) const {
 	result["gateway_ipv4"] = gateway_ipv4_;
 	result["gateway_mac"] = observed_mac_.empty() ? neighbor_mac_ : observed_mac_;
 	result["interval_seconds"] = config_.interval_seconds;
+	result["requests_per_cycle"] = config_.requests_per_cycle;
+	result["cycle_active"] = cycle_active_;
+	result["cycle_id"] = cycle_active_ ? cycle_id_ : 0;
+	result["cycles_completed"] = cycles_completed_;
+	result["cycles_successful"] = cycles_successful_;
+	result["cycles_partial"] = cycles_partial_;
+	result["cycles_failed"] = cycles_failed_;
+	result["cycle_replies"] = cycle_replies_;
+	result["cycle_timeouts"] = cycle_timeouts_;
+	result["cycle_errors"] = cycle_errors_;
+	result["cycle_requests_sent"] = cycle_requests_sent_;
+	result["cycle_minimum_rtt_ms"] = cycle_min_rtt_ms_;
+	result["cycle_average_rtt_ms"] = cycle_replies_ ? static_cast<double>(cycle_rtt_total_ms_ / cycle_replies_) : -1.0;
+	result["cycle_maximum_rtt_ms"] = cycle_max_rtt_ms_;
 	result["automatic_hold_seconds"] = config_.automatic_hold_seconds;
 	result["automatic_remaining_seconds"] = automatic_until_ > now ?
 		static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(automatic_until_ - now).count()) : 0;
@@ -818,6 +983,10 @@ JSON ArpKeepalive::status(Clock::time_point now) const {
 		current["timeouts"] = timeouts_ - period_timeouts_start_;
 		current["errors"] = errors_ - period_errors_start_;
 		current["new_outages"] = period_outages_;
+		current["cycles_completed"] = cycles_completed_ - period_cycles_completed_start_;
+		current["cycles_successful"] = cycles_successful_ - period_cycles_successful_start_;
+		current["cycles_partial"] = cycles_partial_ - period_cycles_partial_start_;
+		current["cycles_failed"] = cycles_failed_ - period_cycles_failed_start_;
 		current["active"] = true;
 		result["current_activity_period"] = current;
 	}

@@ -46,7 +46,7 @@ private:
         std::string persistent_history_path;
         std::string arp_keepalive_mode = "disabled", arp_keepalive_log_level = "anomalies";
         std::string arp_keepalive_log_path = "/tmp/wanguard-arp.log";
-        int arp_keepalive_interval = 1, arp_keepalive_hold = 1800;
+        int arp_keepalive_interval = 1, arp_keepalive_requests_per_cycle = 1, arp_keepalive_hold = 1800;
         int arp_keepalive_log_bytes = 262144, arp_keepalive_slow_ms = 250;
     } cfg;
     struct ProbeSnapshot {

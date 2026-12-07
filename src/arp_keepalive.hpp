@@ -21,6 +21,7 @@ inline bool confirmed_outage_triggers_arp_keepalive(bool conclusive, bool connec
 struct ArpKeepaliveConfig {
 	std::string mode = "disabled";
 	int interval_seconds = 1;
+	int requests_per_cycle = 1;
 	int automatic_hold_seconds = 1800;
 	std::string log_level = "anomalies";
 	std::string log_path = "/tmp/wanguard-arp.log";
@@ -56,6 +57,9 @@ private:
 	struct Pending {
 		bool valid = false;
 		std::uint64_t sequence = 0;
+		std::uint64_t cycle_id = 0;
+		int cycle_index = 0;
+		int cycle_expected = 1;
 		Clock::time_point sent_at{};
 		std::int64_t sent_wall_ms = 0;
 		std::int64_t sent_realtime_ns = 0;
@@ -70,6 +74,9 @@ private:
 		std::int64_t wall_ms);
 	void finalize_incident(const std::string& reason, std::int64_t wall_ms);
 	void send_query(Clock::time_point now, std::int64_t wall_ms);
+	void finish_cycle(Clock::time_point now, std::int64_t wall_ms);
+	void interrupt_cycle(const std::string& reason, std::int64_t wall_ms);
+	void record_cycle_result(const JSON& record, bool anomaly, Clock::time_point now, std::int64_t wall_ms);
 	void receive_replies(Clock::time_point now, std::int64_t wall_ms);
 	void finish_pending(const std::string& result, int error, const std::string& mac,
 		Clock::time_point now, std::int64_t wall_ms, std::int64_t kernel_rx_realtime_ns = 0);
@@ -88,6 +95,18 @@ private:
 	bool link_eligible_ = false, active_ = false, applicable_ = false;
 	std::string state_ = "disabled", state_reason_ = "disabled by configuration";
 	Clock::time_point next_send_{}, automatic_until_{};
+	Clock::time_point cycle_started_{};
+	std::int64_t cycle_started_wall_ms_ = 0;
+	bool cycle_active_ = false, cycle_anomaly_ = false;
+	int cycle_attempted_ = 0, cycle_completed_ = 0;
+	std::uint64_t cycle_id_ = 0, cycles_completed_ = 0, cycles_successful_ = 0, cycles_partial_ = 0, cycles_failed_ = 0;
+	std::uint64_t period_cycles_completed_start_ = 0, period_cycles_successful_start_ = 0;
+	std::uint64_t period_cycles_partial_start_ = 0, period_cycles_failed_start_ = 0;
+	std::uint64_t cycle_replies_ = 0, cycle_timeouts_ = 0, cycle_errors_ = 0;
+	std::uint64_t cycle_requests_sent_ = 0;
+	long double cycle_rtt_total_ms_ = 0;
+	long long cycle_min_rtt_ms_ = -1, cycle_max_rtt_ms_ = -1;
+	std::vector<JSON> cycle_records_;
 	std::time_t enabled_at_ = 0, disabled_at_ = 0;
 	std::int64_t enabled_at_ms_ = 0, disabled_at_ms_ = 0;
 	std::int64_t last_request_sent_at_ms_ = 0, last_valid_response_at_ms_ = 0;
