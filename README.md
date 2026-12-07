@@ -23,9 +23,13 @@ separate measured connectivity, confirmed downtime, DNS degradation, unknown
 time, soft start, configured disablement, and planned pauses. Diagnostic outage
 totals count each contiguous conclusive loss episode independently of the
 longer connectivity-lifecycle thresholds; inconclusive probe gaps remain
-unknown. Periodicity reports preliminary patterns separately from a confirmed
-assessment. ARP keepalive status distinguishes configured mode from actual
-socket activity and reports successful sends, replies and errors.
+unknown. Optional bounded snapshots retain aggregate outage totals and coverage
+across daemon restarts, while time between checkpoints is explicitly unknown.
+Periodicity reports preliminary patterns separately from confirmed results and
+excludes intervals across changed or unknown conditions. ARP keepalive status
+distinguishes configured mode from actual socket activity, records RTT samples
+using kernel receive timestamps when available, and compares measured coverage
+during active and passive periods without inferring causation.
 
 The shipped monitor configuration is disabled until reviewed and enabled.
 If `/etc/config/wanguard` is missing, the daemon creates a disabled example
@@ -36,12 +40,12 @@ limits, and cooldowns. The optional PC speaker alert is disabled by default.
 
 ## Status
 
-This is an early implementation. It currently provides the daemon, UCI
-defaults, a status/history and operational-control ubus API, a LuCI settings/status view,
-bounded in-memory event history, transition logging, link traffic rates, and
-bounded recovery policy. Validate the target-specific ubus methods,
-speaker behavior, and LuCI presentation on the intended OpenWrt release before
-enabling automatic recovery on a live router.
+The project provides the daemon, UCI defaults, status/history and operational
+control through ubus, a LuCI settings and diagnostic view, bounded event
+history, outage statistics, optional persistent aggregate history, link traffic
+rates, ARP keepalive, and bounded recovery policy. Validate target-specific
+ubus behavior, speaker support, and LuCI presentation before enabling automatic
+recovery on a live router.
 
 ## Build
 

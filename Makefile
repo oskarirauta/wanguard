@@ -57,8 +57,8 @@ $(OBJS_DIR)/periodicity-test: tests/periodicity.cpp src/periodicity.hpp
 $(OBJS_DIR)/outage-statistics-test: tests/outage_statistics.cpp src/outage_statistics.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
 
-$(OBJS_DIR)/coverage-test: tests/coverage.cpp src/coverage.hpp
-	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
+$(OBJS_DIR)/coverage-test: tests/coverage.cpp src/coverage.hpp json/include/json.hpp $(JSON_OBJS)
+	$(CXX) $(CXXFLAGS) -Isrc -Ijson/include -o $@ tests/coverage.cpp $(JSON_OBJS)
 
 $(OBJS_DIR)/config-bootstrap-test: tests/config_bootstrap.cpp src/config_bootstrap.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<

@@ -2,53 +2,56 @@
 #include <cassert>
 #include <cmath>
 
+static PeriodicitySample s(std::int64_t t, std::uint64_t epoch=1, bool active=false,
+		const char* mode="automatic", bool known=true) {
+	return {t, epoch, active, mode, known};
+}
+
 int main() {
+	// Prior confirmed diagnostic sequence: six intervals, one short outlier.
 	{
-		const std::deque<int64_t> diagnostic_starts={
-			0,337000,672000,1005000,1298000,1631000,1965000
-		};
-		auto repeated=summarize_periodicity(diagnostic_starts);
-		assert(repeated.event_count==7);
-		assert(repeated.interval_count==6);
-		assert(repeated.outlier_count==1);
-		assert(repeated.outlier_intervals_seconds.size()==1);
-		assert(repeated.outlier_intervals_seconds.front()==293.0);
-		assert(repeated.enough_samples);
-		// One short interval is reported as an outlier even when the remaining
-		// observations still satisfy the broad regular-spacing threshold.
-		DiagnosticOutageTimeline timeline;
-		assert(timeline.observe(true,true,0)==DiagnosticOutageTransition::started);
-		assert(timeline.observe(true,true,10000)==DiagnosticOutageTransition::none);
-		assert(timeline.observe(false,false,20000)==DiagnosticOutageTransition::none);
-		assert(timeline.observe(true,false,30000)==DiagnosticOutageTransition::ended);
-		assert(timeline.observe(true,true,40000)==DiagnosticOutageTransition::started);
-		assert(timeline.starts_ms().size()==2);
+		std::deque<PeriodicitySample> events;
+		for (auto t : {0,337000,672000,1005000,1298000,1631000,1965000}) events.push_back(s(t));
+		auto repeated=summarize_periodicity(events);
+		assert(repeated.event_count==7 && repeated.interval_count==6);
+		assert(repeated.outlier_count==1 && repeated.outlier_intervals_seconds.front()==293.0);
+		assert(repeated.enough_samples && repeated.periodic);
 	}
-	std::deque<int64_t> insufficient={0,333000,666000,999000};
-	auto s=summarize_periodicity(insufficient);
-	assert(s.event_count==4 && s.interval_count==3 && !s.enough_samples && !s.periodic && s.possible_periodic);
-	std::deque<int64_t> preliminary={0,333000,666000};
-	s=summarize_periodicity(preliminary);
-	assert(s.event_count==3 && s.interval_count==2 && !s.enough_samples && !s.periodic && s.possible_periodic);
-	assert(std::abs(s.variation_percent)<0.001);
-
-	std::deque<int64_t> exact={0,333000,666000,999000,1332000};
-	s=summarize_periodicity(exact);
-	assert(s.enough_samples && s.periodic && s.interval_count==4);
-	assert(std::abs(s.mean_seconds-333.0)<0.001);
-	assert(std::abs(s.median_seconds-333.0)<0.001);
-	assert(std::abs(s.standard_deviation_seconds)<0.001);
-	assert(std::abs(s.variation_percent)<0.001);
-
-	std::deque<int64_t> jittered={0,333000,674000,1001000,1339000};
-	s=summarize_periodicity(jittered);
-	assert(s.enough_samples && s.periodic && s.variation_percent<10.0);
-
-	std::deque<int64_t> irregular={0,100000,240000,360000,600000};
-	s=summarize_periodicity(irregular);
-	assert(s.enough_samples && !s.periodic && s.variation_percent>10.0);
-
-	std::deque<int64_t> unsorted={600000,0,360000,100000,240000};
-	s=summarize_periodicity(unsorted);
-	assert(s.interval_count==4 && !s.periodic);
+	// Three irregular events are enough for a preliminary assessment; they are
+	// irregular, not "insufficient". Five regular events meet confirmation.
+	std::deque<PeriodicitySample> three={s(0),s(100000),s(600000)};
+	auto p=summarize_periodicity(three);
+	assert(p.event_count==3 && p.interval_count==2 && !p.enough_samples);
+	assert(!p.regular_spacing && !p.possible_periodic);
+	std::deque<PeriodicitySample> four={s(0),s(100000),s(600000),s(700000)};
+	p=summarize_periodicity(four);
+	assert(p.event_count==4 && p.interval_count==3 && !p.enough_samples && !p.regular_spacing);
+	std::deque<PeriodicitySample> five={s(0),s(333000),s(666000),s(999000),s(1332000)};
+	p=summarize_periodicity(five);
+	assert(p.enough_samples && p.periodic && std::abs(p.mean_seconds-333.0)<0.001);
+	std::deque<PeriodicitySample> five_irregular={s(0),s(100000),s(240000),s(360000),s(900000)};
+	p=summarize_periodicity(five_irregular);
+	assert(p.enough_samples && !p.periodic && !p.regular_spacing);
+	// The physically observed 335s and 1698s intervals cross an ARP-state
+	// boundary, so neither is silently treated as a comparable periodic sample.
+	std::deque<PeriodicitySample> changed={s(0,1,false),s(335000,2,true),s(2033000,3,false)};
+	p=summarize_periodicity(changed);
+	assert(p.event_count==3 && p.candidate_interval_count==2 && p.interval_count==0 && p.excluded_interval_count==2);
+	assert(p.excluded_interval_reasons.size()==2 && p.excluded_interval_reasons.front()=="observation_conditions_changed_or_unknown");
+	auto passive=summarize_periodicity(changed,true,false);
+	auto active=summarize_periodicity(changed,true,true);
+	assert(passive.event_count==2 && passive.interval_count==0 && passive.excluded_interval_count==1);
+	assert(active.event_count==1 && active.interval_count==0);
+	// Unknown/restored context is retained as event evidence but cannot form an interval.
+	std::deque<PeriodicitySample> unknown={s(0,0,false,"unknown",false),s(333000,0,false,"unknown",false),s(666000,0,false,"unknown",false)};
+	p=summarize_periodicity(unknown);
+	assert(p.event_count==3 && p.interval_count==0 && p.excluded_interval_count==2);
+	// Outage timeline deduplicates samples during one contiguous outage and ignores inconclusive samples.
+	DiagnosticOutageTimeline timeline;
+	assert(timeline.observe(true,true,0)==DiagnosticOutageTransition::started);
+	assert(timeline.observe(true,true,10000)==DiagnosticOutageTransition::none);
+	assert(timeline.observe(false,false,20000)==DiagnosticOutageTransition::none);
+	assert(timeline.observe(true,false,30000)==DiagnosticOutageTransition::ended);
+	assert(timeline.observe(true,true,40000)==DiagnosticOutageTransition::started);
+	assert(timeline.starts_ms().size()==2);
 }

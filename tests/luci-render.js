@@ -1,0 +1,24 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('fs');
+const assert = require('assert');
+const source = fs.readFileSync('luci/htdocs/luci-static/resources/wanguard/ui.js', 'utf8');
+const translate = text => text;
+const E = (tag, attrs, children) => ({ tag, attrs, children });
+const moduleValue = new Function('E', '_', 'require', source)(E, translate, function() {});
+const tableBuilder = moduleValue.availabilityTableRows;
+const windows = {};
+for (const key of ['1h', '12h', '24h', '7d', 'all']) windows[key] = {
+	actual_tracking_seconds: 1200,
+	connectivity_availability_percent: 99.5,
+	confirmed_outages: 1,
+	confirmed_downtime_seconds: 6,
+	measurement_coverage_percent: 82.4
+};
+const table = tableBuilder(windows, n => `${n}s`, translate);
+assert.strictEqual(table.tag, 'table');
+assert.strictEqual(table.children.length, 6);
+assert(table.children.every(row => row && row.tag === 'tr'));
+assert(!table.children.some(row => String(row) === '[object HTMLTableRowElement]'));
+console.log('Wanguard availability table render fixture passed (header + five real row elements).');

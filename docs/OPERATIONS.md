@@ -171,10 +171,14 @@ inconclusive measurement creates unknown time rather than declaring recovery.
 
 The 1h, 12h, 24h, 7d and `all` coverage windows report their actual measured
 coverage and flag when the bounded transition ledger has truncated older
-detail. The `all` window covers the current daemon session. Outage totals are
-session-scoped unless optional persistent history is enabled; after restart,
-only outage events still present in the bounded persistent history can be
-restored. No lifetime retention beyond the configured event limits is claimed.
+detail. When `persistent_path` is set, a separate atomically replaced `.state`
+snapshot retains aggregate outage totals, recent periodicity samples, coverage
+segments and ARP activity periods. A restart gap is recorded as unknown through
+the next observation; it is never counted as availability or downtime. The
+detailed JSONL event file remains independently bounded. Without persistent
+history, aggregates cover only the current daemon session. With persistence,
+aggregate totals survive bounded event-log rotation; recent incident details
+and interval samples remain bounded and report their retention limits.
 During pause, the operational state is `paused`; diagnosis and connectivity
 state describe the last known measurement. Check age and staleness fields show
 that those observations are not current.

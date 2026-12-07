@@ -97,22 +97,39 @@ public:
 	std::uint64_t downtime_total_ms() const { return downtime_total_ms_ + active_duration_ms(Clock::now()); }
 	const std::deque<ConfirmedOutage>& records() const { return records_; }
 	const std::map<std::string, std::uint64_t>& diagnosis_counts() const { return diagnosis_counts_; }
-	void restore(const ConfirmedOutage& record) {
+	void restore(const ConfirmedOutage& record, bool account=true) {
 		if (!record.id || !restored_ids_.insert(record.id).second) return;
 		records_.push_back(record);
 		while (records_.size() > retained_limit) records_.pop_front();
 		next_id_ = std::max(next_id_, record.id);
+		if (!account) return;
+		account_started(record);
+		if(record.recovered) account_recovered(record, false);
+	}
+	void account_started(const ConfirmedOutage& record) {
 		++confirmed_total_;
 		++diagnosis_counts_[record.diagnosis];
-		if (record.recovered) {
-			++recovered_total_;
-			downtime_total_ms_ += record.observed_duration_ms;
-			completed_duration_total_ms_ += record.observed_duration_ms;
-			shortest_duration_ms_ = shortest_duration_ms_ == 0 ? record.observed_duration_ms : std::min(shortest_duration_ms_, record.observed_duration_ms);
-			longest_duration_ms_ = std::max(longest_duration_ms_, record.observed_duration_ms);
-		}
+	}
+	void account_recovered(const ConfirmedOutage& record, bool include_confirmed) {
+		if(include_confirmed) account_started(record);
+		++recovered_total_;
+		downtime_total_ms_ += record.observed_duration_ms;
+		completed_duration_total_ms_ += record.observed_duration_ms;
+		shortest_duration_ms_ = shortest_duration_ms_ == 0 ? record.observed_duration_ms : std::min(shortest_duration_ms_, record.observed_duration_ms);
+		longest_duration_ms_ = std::max(longest_duration_ms_, record.observed_duration_ms);
 	}
 	void mark_unknown() { previous_sample_lost_ = false; previous_sample_ = Clock::now(); }
+	void restore_totals(std::uint64_t confirmed, std::uint64_t recovered,
+		std::uint64_t downtime_ms, std::uint64_t completed_ms,
+	std::int64_t shortest_ms, std::int64_t longest_ms,
+	const std::map<std::string,std::uint64_t>& diagnosis_counts) {
+		confirmed_total_=confirmed; recovered_total_=recovered;
+		downtime_total_ms_=static_cast<std::int64_t>(downtime_ms);
+		completed_duration_total_ms_=static_cast<std::int64_t>(completed_ms);
+		shortest_duration_ms_=shortest_ms; longest_duration_ms_=longest_ms;
+		diagnosis_counts_=diagnosis_counts;
+		active_=false; previous_sample_lost_=false; active_duration_ms_=0;
+	}
 
 	static constexpr std::size_t retained_limit = 2048;
 

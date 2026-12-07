@@ -57,17 +57,16 @@ action disabled.
 ## Persistence and events
 
 UCI package `wanguard` owns policy and resource bounds. The active session has
-aggregated uptime/outage/recovery counters and a ring of the most recent N
-meaningful events. An optional JSON Lines file can retain selected lifecycle,
-connectivity, pause, configuration-reload, and recovery events across daemon
-restarts. It is disabled when `history.limits.persistent_path` is empty. The
-file is bounded by both event count and bytes and is atomically replaced on
-each retained event; ordinary probe results are never written. The ubus
-history response combines retained file events with the current in-memory
-session history, removing exact duplicate records. `logger_cpp` handles
-operational messages; syslog is reserved for severe transitions and failed
-recovery. The optional history file is read and updated on the event loop,
-so slow storage can temporarily delay ubus responses.
+aggregated outage counters and a ring of recent meaningful events. An optional
+bounded JSON Lines file retains selected events; a separate atomic `.state`
+snapshot retains aggregate outage totals, recent periodicity samples, a bounded
+coverage transition ledger, and ARP activity periods. The snapshot is
+checkpointed at most once per minute and immediately on significant transitions.
+On restart, time since the last checkpoint is unknown, and a previously open
+ARP period is marked interrupted rather than given a fabricated end time. The
+JSONL event history and the aggregate snapshot have separate retention limits.
+`logger_cpp` handles operational messages; syslog is reserved for severe
+transitions and failed recovery.
 
 Status and the final session summary report monotonic coverage separately for
 soft start, configuration-disabled time, planned pause, available connectivity,

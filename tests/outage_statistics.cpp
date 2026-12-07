@@ -34,4 +34,19 @@ int main() {
 	restored.restore(archived); // Replaying the same retained event must be idempotent.
 	assert(restored.confirmed_total() == 1 && restored.recovered_total() == 1);
 	assert(restored.downtime_total_ms() == 30000);
+
+	// Events appended after an aggregate checkpoint are reconciled as deltas:
+	// a checkpointed open incident only needs its later recovery counted,
+	// while a post-checkpoint incident contributes both start and recovery.
+	OutageStatistics resumed;
+	resumed.restore_totals(8,7,210000,210000,10000,50000,{{"gateway_unreachable",8}});
+	ConfirmedOutage checkpointed_open{50,wall+40000,wall+70000,30000,"gateway_unreachable",true};
+	resumed.restore(checkpointed_open,false);
+	resumed.account_recovered(checkpointed_open,false);
+	ConfirmedOutage new_incident{51,wall+80000,wall+90000,10000,"gateway_unreachable",true};
+	resumed.restore(new_incident,false);
+	resumed.account_started(new_incident);
+	resumed.account_recovered(new_incident,false);
+	assert(resumed.confirmed_total()==9 && resumed.recovered_total()==9);
+	assert(resumed.downtime_total_ms()==250000);
 }

@@ -5,6 +5,7 @@
 #include <array>
 #include <cerrno>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -147,6 +148,12 @@ bool ArpKeepalive::open_socket() {
 		ifindex_ = 0;
 		return false;
 	}
+	int timestamping = 1;
+	if (setsockopt(fd_, SOL_SOCKET, SO_TIMESTAMPNS, &timestamping, sizeof(timestamping)) < 0) {
+		last_error_ = std::string("cannot enable kernel ARP receive timestamps: ") + std::strerror(errno);
+		close_socket();
+		return false;
+	}
 	sockaddr_ll local{};
 	local.sll_family = AF_PACKET;
 	local.sll_protocol = htons(ETH_P_ARP);
@@ -160,10 +167,10 @@ bool ArpKeepalive::open_socket() {
 	return true;
 }
 
-void ArpKeepalive::begin_incident(const std::string& reason, const JSON& original,
+bool ArpKeepalive::begin_incident(const std::string& reason, const JSON& original,
 		std::int64_t wall_ms) {
 	if (incident_active_)
-		return;
+		return false;
 	incident_ = JSON::Object();
 	incident_["detected_at_ms"] = wall_ms;
 	incident_["activation_reason"] = reason;
@@ -176,6 +183,7 @@ void ArpKeepalive::begin_incident(const std::string& reason, const JSON& origina
 		++outages_while_active_;
 	else
 		++outages_before_active_;
+	return true;
 }
 
 void ArpKeepalive::finalize_incident(const std::string& reason, std::int64_t wall_ms) {
@@ -242,12 +250,17 @@ void ArpKeepalive::write_log_record(const JSON& record, const std::string& path,
 }
 
 void ArpKeepalive::log_record(const JSON& record, bool anomaly) {
-	if (config_.log_level == "off" || (config_.log_level == "anomalies" && !anomaly) || !path_valid(config_.log_path))
+	// Off suppresses routine successful probes, not lifecycle and fault evidence.
+	if ((config_.log_level == "off" && !anomaly) ||
+		(config_.log_level == "anomalies" && !anomaly))
 		return;
 	const std::string encoded = record.dump_minified();
 	if (encoded.size() > 65536) return;
 	{
 		std::lock_guard<std::mutex> guard(log_mutex_);
+		recent_log_.push_back(record);
+		while (recent_log_.size() > 512) recent_log_.pop_front();
+		if (!path_valid(config_.log_path)) return;
 		if (log_queue_.size() >= 256 || log_queue_bytes_ + encoded.size() > 1048576) {
 			++log_dropped_;
 			return;
@@ -265,6 +278,10 @@ void ArpKeepalive::log_transition(const std::string& event, const std::string& r
 	record["time_ms"] = wall_ms;
 	record["mode"] = config_.mode;
 	record["reason"] = reason;
+	if (!previous_configured_mode_.empty()) {
+		record["previous_mode"] = previous_configured_mode_;
+		record["new_mode"] = config_.mode;
+	}
 	if (!device_.empty()) record["device"] = device_;
 	if (!source_ipv4_.empty()) record["source_ipv4"] = source_ipv4_;
 	if (!gateway_ipv4_.empty()) record["gateway_ipv4"] = gateway_ipv4_;
@@ -290,8 +307,13 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 		current_activity_period_["device"] = device_;
 		current_activity_period_["source_ipv4"] = source_ipv4_;
 		current_activity_period_["gateway_ipv4"] = gateway_ipv4_;
+		if (original.contains("outage_id")) current_activity_period_["trigger_outage_id"] = original["outage_id"];
+		if (original.contains("diagnosis")) current_activity_period_["trigger_diagnosis"] = original["diagnosis"];
 		period_requests_start_ = requests_sent_;
 		period_responses_start_ = responses_received_;
+		period_timeouts_start_ = timeouts_;
+		period_errors_start_ = errors_;
+		period_outages_ = 0;
 		next_send_ = now;
 		log_transition("activated", reason, wall_ms, original);
 		if (incident_active_) {
@@ -307,6 +329,9 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 		current_activity_period_["deactivation_reason"] = reason;
 		current_activity_period_["requests_sent"] = requests_sent_ - period_requests_start_;
 		current_activity_period_["responses_received"] = responses_received_ - period_responses_start_;
+		current_activity_period_["timeouts"] = timeouts_ - period_timeouts_start_;
+		current_activity_period_["errors"] = errors_ - period_errors_start_;
+		current_activity_period_["new_outages"] = period_outages_;
 		activity_periods_.append(current_activity_period_);
 		while (activity_periods_.size() > 128) activity_periods_.erase(0);
 		log_transition("deactivated", reason, wall_ms);
@@ -321,6 +346,7 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 		const std::string& activation_reason, const JSON& original_diagnosis,
 		Clock::time_point now, std::int64_t wall_ms) {
 	ArpKeepaliveConfig next = config;
+	const std::string old_mode = config_.mode;
 	if (next.mode != "disabled" && next.mode != "automatic" && next.mode != "always")
 		next.mode = "disabled";
 	if (next.log_level != "off" && next.log_level != "anomalies" && next.log_level != "full")
@@ -343,11 +369,30 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 		if (!old_device.empty() && (old_device != device_ || old_source != source_ipv4_ || old_gateway != gateway_ipv4_))
 			log_transition("target_changed", "WAN device, source address, or gateway changed", wall_ms);
 	}
-	if (automatic_trigger && (config_.mode == "automatic" || config_.mode == "always")) {
-		if (config_.mode == "automatic")
-			automatic_until_ = now + std::chrono::seconds(config_.automatic_hold_seconds);
+	const bool new_incident = automatic_trigger && (config_.mode == "automatic" || config_.mode == "always") &&
 		begin_incident(activation_reason.empty() ? "gateway_unreachable" : activation_reason,
 			original_diagnosis, wall_ms);
+	if (new_incident && config_.mode == "automatic")
+		automatic_until_ = now + std::chrono::seconds(config_.automatic_hold_seconds);
+	if (new_incident && active_ && config_.mode == "automatic") {
+		last_activation_reason_ = activation_reason.empty() ? "confirmed diagnostic outage" : activation_reason;
+		state_reason_ = last_activation_reason_;
+		current_activity_period_["last_hold_renewed_at_ms"] = wall_ms;
+		current_activity_period_["last_hold_renewal_reason"] = last_activation_reason_;
+		current_activity_period_["automatic_hold_seconds"] = config_.automatic_hold_seconds;
+		JSON renewal; renewal["event"] = "maintenance_extended"; renewal["time_ms"] = wall_ms;
+		renewal["mode"] = config_.mode; renewal["reason"] = last_activation_reason_;
+		renewal["automatic_hold_seconds"] = config_.automatic_hold_seconds;
+		renewal["device"] = device_; renewal["source_ipv4"] = source_ipv4_; renewal["gateway_ipv4"] = gateway_ipv4_;
+		renewal["original_diagnosis"] = original_diagnosis;
+		log_record(renewal, true);
+	}
+	const bool mode_changed = old_mode != config_.mode;
+	if (active_ && mode_changed) {
+		previous_configured_mode_ = old_mode;
+		set_active(false, config_.mode == "disabled" ? "configuration_disabled" : "configuration_mode_changed",
+			JSON(), now, wall_ms);
+		previous_configured_mode_.clear();
 	}
 	const bool desired = config_.mode == "always" ||
 		(config_.mode == "automatic" && automatic_until_ != Clock::time_point{} && now < automatic_until_);
@@ -362,7 +407,7 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 	if (!desired) {
 		applicable_ = link_eligible_;
 		if (active_)
-			set_active(false, "automatic_maintenance_expired", JSON(), now, wall_ms);
+			set_active(false, mode_changed ? "configuration_mode_changed" : "automatic_maintenance_expired", JSON(), now, wall_ms);
 		else {
 			state_ = link_eligible_ ? "inactive" : "not_applicable";
 			state_reason_ = link_eligible_ ? "waiting for a confirmed gateway outage" : "no eligible Ethernet WAN IPv4 gateway";
@@ -392,7 +437,7 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 	if (!active_)
 		set_active(true, config_.mode == "always" ? "always" : activation_reason, original_diagnosis, now, wall_ms);
 	state_ = active_ ? "active" : state_;
-	state_reason_ = active_ ? (config_.mode == "automatic" ? activation_reason : "always enabled") : state_reason_;
+	state_reason_ = active_ ? last_activation_reason_ : state_reason_;
 }
 
 void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
@@ -443,6 +488,9 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 	peer.sll_ifindex = static_cast<int>(ifindex_);
 	peer.sll_halen = 6;
 	std::memcpy(peer.sll_addr, destination, 6);
+	const auto send_steady = Clock::now();
+	const auto send_realtime_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		std::chrono::system_clock::now().time_since_epoch()).count();
 	ssize_t sent = sendto(fd_, packet.data(), packet.size(), 0,
 		reinterpret_cast<sockaddr*>(&peer), sizeof(peer));
 	if (sent != static_cast<ssize_t>(packet.size())) {
@@ -458,24 +506,30 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 		return;
 	}
 	++requests_sent_;
-	last_request_sent_at_ms_ = wall_ms;
+	last_request_sent_at_ms_ = send_realtime_ns / 1000000;
 	++sequence_;
 	pending_.valid = true;
 	pending_.sequence = sequence_;
-	pending_.sent_at = now;
-	pending_.sent_wall_ms = wall_ms;
+	pending_.sent_at = send_steady;
+	pending_.sent_wall_ms = send_realtime_ns / 1000000;
+	pending_.sent_realtime_ns = send_realtime_ns;
 	pending_.query_type = query_type;
 	next_send_ = now + std::chrono::seconds(config_.interval_seconds);
 	if (incident_active_ && !incident_.contains("first_arp_query_sent_at_ms"))
-		incident_["first_arp_query_sent_at_ms"] = wall_ms;
+		incident_["first_arp_query_sent_at_ms"] = send_realtime_ns / 1000000;
 }
 
 void ArpKeepalive::finish_pending(const std::string& result, int error, const std::string& mac,
-		Clock::time_point now, std::int64_t wall_ms) {
+		Clock::time_point now, std::int64_t wall_ms, std::int64_t kernel_rx_realtime_ns) {
 	if (!pending_.valid)
 		return;
-	const long long elapsed = std::max<long long>(0,
+	long long elapsed = std::max<long long>(0,
 		std::chrono::duration_cast<std::chrono::milliseconds>(now - pending_.sent_at).count());
+	const bool kernel_timestamp = result == "reply" && kernel_rx_realtime_ns > 0 && pending_.sent_realtime_ns > 0 &&
+		kernel_rx_realtime_ns >= pending_.sent_realtime_ns &&
+		kernel_rx_realtime_ns - pending_.sent_realtime_ns <= std::chrono::duration_cast<std::chrono::nanoseconds>(reply_timeout).count();
+	if (kernel_timestamp) elapsed = (kernel_rx_realtime_ns - pending_.sent_realtime_ns) / 1000000;
+	if (kernel_timestamp) wall_ms = kernel_rx_realtime_ns / 1000000;
 	JSON record;
 	record["event"] = "arp_query";
 	record["sequence"] = pending_.sequence;
@@ -489,12 +543,22 @@ void ArpKeepalive::finish_pending(const std::string& result, int error, const st
 	record["gateway_ipv4"] = gateway_ipv4_;
 	record["query_type"] = pending_.query_type;
 	record["mode"] = config_.mode;
+	record["rtt_clock"] = kernel_timestamp ? "kernel_receive_timestamp" : "monotonic_poll_fallback";
 	if (!mac.empty()) record["reply_mac"] = mac;
 	if (result == "reply") {
+		// Prefer the kernel RX timestamp. The 50 ms daemon maintenance cadence
+		// must not be added to packet RTT. Fall back only if ancillary data was
+		// unavailable, and expose that source in the record.
+		if (error == 0) {
+			const auto kernel_rx_ns = static_cast<std::int64_t>(error);
+			(void)kernel_rx_ns;
+		}
 		last_valid_response_at_ms_ = wall_ms;
 		++responses_received_;
 		++rtt_count_;
 		rtt_total_ms_ += elapsed;
+		rtt_samples_ms_.push_back(elapsed);
+		while (rtt_samples_ms_.size() > 512) rtt_samples_ms_.pop_front();
 		last_rtt_ms_ = elapsed;
 		max_rtt_ms_ = std::max(max_rtt_ms_, elapsed);
 		if (!observed_mac_.empty() && observed_mac_ != mac) {
@@ -531,8 +595,13 @@ void ArpKeepalive::receive_replies(Clock::time_point now, std::int64_t wall_ms) 
 		std::array<unsigned char, 2048> packet{};
 		sockaddr_ll source{};
 		socklen_t source_length = sizeof(source);
-		ssize_t length = recvfrom(fd_, packet.data(), packet.size(), MSG_DONTWAIT,
-			reinterpret_cast<sockaddr*>(&source), &source_length);
+		iovec iov{packet.data(), packet.size()};
+		alignas(cmsghdr) char control[CMSG_SPACE(sizeof(timespec))]{};
+		msghdr message{};
+		message.msg_name = &source; message.msg_namelen = source_length;
+		message.msg_iov = &iov; message.msg_iovlen = 1;
+		message.msg_control = control; message.msg_controllen = sizeof(control);
+		ssize_t length = recvmsg(fd_, &message, MSG_DONTWAIT);
 		if (length < 0) {
 			if (errno == EINTR) continue;
 			if (errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -561,7 +630,16 @@ void ArpKeepalive::receive_replies(Clock::time_point now, std::int64_t wall_ms) 
 		if (!parse_mac(local_mac_, local) || std::memcmp(arp + 18, local, 6) != 0 ||
 			std::memcmp(packet.data() + 6, arp + 8, 6) != 0)
 			continue;
-		finish_pending("reply", 0, mac_string(arp + 8), now, wall_ms);
+		std::int64_t rx_timestamp_ns = 0;
+		for (cmsghdr* cmsg = CMSG_FIRSTHDR(&message); cmsg; cmsg = CMSG_NXTHDR(&message, cmsg)) {
+			if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_TIMESTAMPNS &&
+				cmsg->cmsg_len >= CMSG_LEN(sizeof(timespec))) {
+				timespec stamp{}; std::memcpy(&stamp, CMSG_DATA(cmsg), sizeof(stamp));
+				rx_timestamp_ns = static_cast<std::int64_t>(stamp.tv_sec) * 1000000000LL + stamp.tv_nsec;
+				break;
+			}
+		}
+		finish_pending("reply", 0, mac_string(arp + 8), now, wall_ms, rx_timestamp_ns);
 	}
 	if (pending_.valid && now - pending_.sent_at >= reply_timeout)
 		finish_pending("timeout", ETIMEDOUT, "", now, wall_ms);
@@ -588,6 +666,29 @@ void ArpKeepalive::observe_diagnosis(bool gateway_reachable, bool internet_reach
 		incident_["internet_recovered_at_ms"] = wall_ms;
 		if (active_)
 			++recoveries_after_activation_;
+		incident_["resolution_reason"] = "internet_recovered";
+		incident_history_.append(incident_);
+		while (incident_history_.size() > 32) incident_history_.erase(0);
+		incident_active_ = false;
+		incident_ = JSON::Object();
+		gateway_recovered_ = false;
+		internet_recovered_ = false;
+	}
+}
+
+void ArpKeepalive::observe_outage(std::uint64_t outage_id, const std::string& diagnosis,
+		std::int64_t wall_ms) {
+	const bool is_trigger = incident_active_ && !incident_.contains("outage_id");
+	if (incident_active_ && !incident_.contains("outage_id")) {
+		incident_["outage_id"] = static_cast<unsigned long long>(outage_id);
+		incident_["diagnosis"] = diagnosis;
+		incident_["detected_at_ms"] = wall_ms;
+	}
+	if (active_ && current_activity_period_.type() == JSON::OBJECT && !is_trigger)
+		++period_outages_;
+	if (active_ && current_activity_period_.type() == JSON::OBJECT && !current_activity_period_.contains("trigger_outage_id")) {
+		current_activity_period_["trigger_outage_id"] = static_cast<unsigned long long>(outage_id);
+		current_activity_period_["trigger_diagnosis"] = diagnosis;
 	}
 }
 
@@ -618,10 +719,20 @@ JSON ArpKeepalive::status(Clock::time_point now) const {
 	result["gateway_mac_changes"] = mac_changes_;
 	result["last_rtt_ms"] = last_rtt_ms_;
 	result["average_rtt_ms"] = rtt_count_ ? static_cast<double>(rtt_total_ms_ / rtt_count_) : -1.0;
+	std::vector<long long> sorted_rtt(rtt_samples_ms_.begin(), rtt_samples_ms_.end());
+	std::sort(sorted_rtt.begin(), sorted_rtt.end());
+	result["rtt_sample_count"] = static_cast<unsigned long long>(rtt_count_);
+	result["rtt_window_samples"] = static_cast<unsigned long long>(sorted_rtt.size());
+	result["minimum_rtt_ms"] = sorted_rtt.empty() ? -1 : sorted_rtt.front();
+	result["median_rtt_ms"] = sorted_rtt.empty() ? -1 : (sorted_rtt.size() % 2 ? sorted_rtt[sorted_rtt.size()/2] :
+		(sorted_rtt[sorted_rtt.size()/2-1] + sorted_rtt[sorted_rtt.size()/2]) / 2.0);
+	result["p95_rtt_ms"] = sorted_rtt.empty() ? -1 : sorted_rtt[static_cast<std::size_t>(std::ceil(sorted_rtt.size()*0.95))-1];
+	result["rtt_window_limit"] = 512;
 	result["maximum_rtt_ms"] = max_rtt_ms_;
 	result["enabled_at"] = static_cast<long long>(enabled_at_);
 	result["enabled_at_ms"] = enabled_at_ms_;
 	result["last_activation_reason"] = last_activation_reason_;
+	if (active_) result["activation_reason"] = last_activation_reason_;
 	result["last_request_sent_at_ms"] = last_request_sent_at_ms_;
 	result["last_valid_response_at_ms"] = last_valid_response_at_ms_;
 	result["disabled_at"] = static_cast<long long>(disabled_at_);
@@ -635,6 +746,9 @@ JSON ArpKeepalive::status(Clock::time_point now) const {
 		JSON current = current_activity_period_;
 		current["requests_sent"] = requests_sent_ - period_requests_start_;
 		current["responses_received"] = responses_received_ - period_responses_start_;
+		current["timeouts"] = timeouts_ - period_timeouts_start_;
+		current["errors"] = errors_ - period_errors_start_;
+		current["new_outages"] = period_outages_;
 		current["active"] = true;
 		result["current_activity_period"] = current;
 	}
@@ -645,10 +759,7 @@ JSON ArpKeepalive::status(Clock::time_point now) const {
 
 JSON ArpKeepalive::log() const {
 	std::vector<JSON> records;
-	{
-		std::lock_guard<std::mutex> guard(log_mutex_);
-		for (const auto& job : log_queue_) records.push_back(job.record);
-	}
+	std::vector<std::string> seen;
 	const std::string backup = config_.log_path + ".1";
 	for (const auto& path : { backup, config_.log_path }) {
 		if (!path_valid(path)) continue;
@@ -672,7 +783,17 @@ JSON ArpKeepalive::log() const {
 		std::istringstream lines(data);
 		std::string line;
 		while (std::getline(lines, line)) {
-			try { records.push_back(JSON::parse(line)); } catch (...) {}
+			try {
+				JSON record=JSON::parse(line); auto encoded=record.dump_minified();
+				if(std::find(seen.begin(),seen.end(),encoded)==seen.end()){seen.push_back(encoded);records.push_back(std::move(record));}
+			} catch (...) {}
+		}
+	}
+	{
+		std::lock_guard<std::mutex> guard(log_mutex_);
+		for(const auto& record:recent_log_) {
+			auto encoded=record.dump_minified();
+			if(std::find(seen.begin(),seen.end(),encoded)==seen.end()){seen.push_back(encoded);records.push_back(record);}
 		}
 	}
 	JSON result;

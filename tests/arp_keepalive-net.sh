@@ -14,6 +14,7 @@ log_path="/tmp/wanguard-arp-test-${suffix}.log"
 cleanup() {
 	ip link del "$host_if" >/dev/null 2>&1 || true
 	rm -f "$log_path" "$log_path.1"
+	rm -f "$log_path.off" "$log_path.off.1"
 }
 trap cleanup EXIT HUP INT TERM
 
