@@ -99,6 +99,22 @@ void reply_cycle(const char* device, const char* expected_mac, int count,
 	::close(fd);
 }
 
+void capture_requests(const char* device, int count,
+	std::vector<std::chrono::steady_clock::time_point>* captured) {
+	unsigned int index=if_nametoindex(device); assert(index);
+	int fd=socket(AF_PACKET,SOCK_RAW|SOCK_CLOEXEC,htons(ETH_P_ARP)); assert(fd>=0);
+	sockaddr_ll local{}; local.sll_family=AF_PACKET; local.sll_protocol=htons(ETH_P_ARP); local.sll_ifindex=index;
+	assert(bind(fd,reinterpret_cast<sockaddr*>(&local),sizeof(local))==0);
+	for(int i=0;i<count;++i) {
+		std::array<unsigned char,2048> packet{}; sockaddr_ll source{}; socklen_t sl=sizeof(source);
+		ssize_t n=0;
+		do { n=recvfrom(fd,packet.data(),packet.size(),0,reinterpret_cast<sockaddr*>(&source),&sl); assert(n>=static_cast<ssize_t>(eth_arp_len)); }
+		while(packet[12]!=0x08||packet[13]!=0x06||packet[20]!=0||packet[21]!=1);
+		captured->push_back(std::chrono::steady_clock::now());
+	}
+	::close(fd);
+}
+
 void compare_busybox_reference(const std::string& device, const std::string& peer,
 		const std::string& peer_mac) {
 	const char* loader = std::getenv("WANGUARD_ARPING_LOADER");
@@ -295,6 +311,48 @@ int main(int argc,char** argv) {
 		assert(multi_records[i]["requests_expected"].to_number()==3); ++cycle_queries;
 	}
 	assert(cycle_queries==3);
+
+	// A late answer arriving after the production 750 ms timeout must not be
+	// counted as a reply to a later request or as a successful response.
+	ArpKeepalive late_reply;
+	ArpKeepaliveConfig late_config=config; late_config.mode="always"; late_config.interval_seconds=10;
+	late_config.log_level="full"; late_config.requests_per_cycle=1;
+	late_config.log_path=std::string(log_path)+".late-reply";
+	const auto late_reply_before=number(late_reply.status(ArpKeepalive::Clock::now()),"responses_received");
+	std::thread delayed_responder(reply_expected,peer,peer_mac.c_str(),true,900,nullptr,nullptr);
+	late_reply.configure(late_config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"late test",JSON(),ArpKeepalive::Clock::now(),wall+40);
+	deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(1300);
+	while(std::chrono::steady_clock::now()<deadline && number(late_reply.status(ArpKeepalive::Clock::now()),"timeouts")<1) {
+		late_reply.tick(ArpKeepalive::Clock::now(),wall+40); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	while(std::chrono::steady_clock::now()<deadline) { late_reply.tick(ArpKeepalive::Clock::now(),wall+41); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+	delayed_responder.join();
+	const auto late_status=late_reply.status(ArpKeepalive::Clock::now());
+	assert(number(late_status,"requests_sent")==1);
+	assert(number(late_status,"timeouts")==1);
+	assert(number(late_status,"responses_received")==late_reply_before);
+
+	// Every request in a multi-request cycle can time out. They remain
+	// sequential, the cycle fails once, and no missing reply becomes an RTT.
+	ArpKeepalive failed_cycle;
+	ArpKeepaliveConfig failed_config=multi_config; failed_config.requests_per_cycle=3;
+	failed_config.interval_seconds=10; failed_config.log_path=std::string(log_path)+".all-timeout";
+	std::vector<std::chrono::steady_clock::time_point> timeout_sends;
+	std::thread timeout_capture(capture_requests,peer,3,&timeout_sends);
+	failed_cycle.configure(failed_config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"timeout test",JSON(),ArpKeepalive::Clock::now(),wall+41);
+	deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+	while(std::chrono::steady_clock::now()<deadline && number(failed_cycle.status(ArpKeepalive::Clock::now()),"cycles_completed")<1) {
+		failed_cycle.tick(ArpKeepalive::Clock::now(),wall+42); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	timeout_capture.join();
+	const auto failed_status=failed_cycle.status(ArpKeepalive::Clock::now());
+	assert(timeout_sends.size()==3);
+	assert(number(failed_status,"requests_sent")==3 && number(failed_status,"responses_received")==0);
+	assert(number(failed_status,"timeouts")==3 && number(failed_status,"errors")==0);
+	assert(number(failed_status,"cycles_completed")==1 && number(failed_status,"cycles_failed")==1);
+	assert(number(failed_status,"rtt_sample_count")==0);
+	for(std::size_t i=1;i<timeout_sends.size();++i)
+		assert(std::chrono::duration_cast<std::chrono::milliseconds>(timeout_sends[i]-timeout_sends[i-1]).count()>=700);
 
 	// Exercise every supported request count against the real production
 	// packet path. The veth responder verifies one request at a time, the

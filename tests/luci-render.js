@@ -4,6 +4,10 @@
 const fs = require('fs');
 const assert = require('assert');
 const source = fs.readFileSync('luci/htdocs/luci-static/resources/wanguard/ui.js', 'utf8');
+String.prototype.format = function() {
+	let i = 0;
+	return this.replace(/%[sd]/g, () => String(arguments[i++]));
+};
 const translate = text => text;
 const E = (tag, attrs, children) => ({ tag, attrs, children });
 const baseclass = {
@@ -48,8 +52,19 @@ const completeCycle = moduleValue.groupArpCycles(cycleRecords, 3)[0];
 assert.strictEqual(completeCycle.result, 'success');
 assert.strictEqual(completeCycle.children.length, 3);
 assert.strictEqual(completeCycle.rtt_ms, 5);
+assert.strictEqual(completeCycle.requests_sent, 3, 'derived sent count comes from retained transmitted query records');
+assert.strictEqual(moduleValue.requestCount(1), '1 request');
+assert.strictEqual(moduleValue.requestCount(3), '3 requests');
 const truncatedCycle = moduleValue.groupArpCycles(cycleRecords.slice(1), 3)[0];
 assert.strictEqual(truncatedCycle.result, 'retained sample incomplete', 'truncated logs must not imply a complete cycle');
+assert.strictEqual(truncatedCycle.requests_sent, 2, 'missing records must not be reported as sent or timed out');
+const sendErrorCycle = moduleValue.groupArpCycles([
+	{ event: 'arp_query', cycle_id: 'c2', cycle_index: 1, requests_expected: 2, result: 'reply', rtt_ms: 4, sent_at_ms: 400 },
+	{ event: 'send_error', cycle_id: 'c2', cycle_index: 2, requests_expected: 2, error: 'permission denied', time_ms: 500 }
+], 2)[0];
+assert.strictEqual(sendErrorCycle.requests_attempted, 2);
+assert.strictEqual(sendErrorCycle.requests_sent, 1, 'a send error is attempted but not counted as sent');
+assert.strictEqual(sendErrorCycle.errors, 1);
 const summarizedCycle = moduleValue.groupArpCycles(cycleRecords.concat([{event:'arp_cycle',cycle_id:'c1',requests_expected:3,replies:3,result:'success',ended_at_ms:310}]), 3)[0];
 assert.strictEqual(summarizedCycle.result, 'success');
 assert.strictEqual(summarizedCycle.children.length, 3, 'anomaly summary and query rows should be one expandable cycle');
