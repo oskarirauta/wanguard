@@ -6,7 +6,16 @@ const assert = require('assert');
 const source = fs.readFileSync('luci/htdocs/luci-static/resources/wanguard/ui.js', 'utf8');
 const translate = text => text;
 const E = (tag, attrs, children) => ({ tag, attrs, children });
-const moduleValue = new Function('E', '_', 'require', source)(E, translate, function() {});
+const baseclass = {
+	extend: function(properties) {
+		function Resource() {}
+		Resource.prototype = properties;
+		return Resource;
+	}
+};
+const Resource = new Function('E', '_', 'baseclass', 'require', source)(E, translate, baseclass, function() {});
+assert.strictEqual(typeof Resource, 'function', 'LuCI resource factory must return a constructor');
+const moduleValue = new Resource();
 const tableBuilder = moduleValue.availabilityTableRows;
 const windows = {};
 for (const key of ['1h', '12h', '24h', '7d', 'all']) windows[key] = {
