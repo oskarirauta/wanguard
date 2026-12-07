@@ -57,6 +57,9 @@ long long number(const JSON& j,const char* key) { return j[key].to_number(); }
 
 int main(int argc,char** argv) {
 	assert(argc==3);
+	assert(!confirmed_outage_triggers_arp_keepalive(false,true));
+	assert(!confirmed_outage_triggers_arp_keepalive(true,false));
+	assert(confirmed_outage_triggers_arp_keepalive(true,true)); // Does not depend on lifecycle alarm thresholds.
 	const std::string device=argv[1], peer_mac=argv[2];
 	ArpKeepalive keepalive;
 	ArpKeepaliveConfig config;
@@ -107,6 +110,15 @@ int main(int argc,char** argv) {
 	config.automatic_hold_seconds=60;
 	keepalive.configure(config,device,"10.250.137.1","10.250.137.2",peer_mac,true,true,"confirmed_gateway_unreachable",JSON(),ArpKeepalive::Clock::now(),wall+3);
 	assert(keepalive.status(ArpKeepalive::Clock::now())["active"].to_bool());
+	std::thread automatic_responder(reply_once,peer);
+	deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+	while(std::chrono::steady_clock::now()<deadline && number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")<2) {
+		keepalive.tick(ArpKeepalive::Clock::now(),wall+4);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"requests_sent")>=2);
+	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")>=2);
+	automatic_responder.join();
 	keepalive.configure(config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"maintenance_expired",JSON(),ArpKeepalive::Clock::now()+std::chrono::seconds(61),wall+61003);
 	JSON expired=keepalive.status(ArpKeepalive::Clock::now()+std::chrono::seconds(61));
 	assert(!expired["active"].to_bool());

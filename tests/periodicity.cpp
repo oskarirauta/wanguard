@@ -26,7 +26,11 @@ int main() {
 	}
 	std::deque<int64_t> insufficient={0,333000,666000,999000};
 	auto s=summarize_periodicity(insufficient);
-	assert(s.event_count==4 && s.interval_count==3 && !s.enough_samples && !s.periodic);
+	assert(s.event_count==4 && s.interval_count==3 && !s.enough_samples && !s.periodic && s.possible_periodic);
+	std::deque<int64_t> preliminary={0,333000,666000};
+	s=summarize_periodicity(preliminary);
+	assert(s.event_count==3 && s.interval_count==2 && !s.enough_samples && !s.periodic && s.possible_periodic);
+	assert(std::abs(s.variation_percent)<0.001);
 
 	std::deque<int64_t> exact={0,333000,666000,999000,1332000};
 	s=summarize_periodicity(exact);

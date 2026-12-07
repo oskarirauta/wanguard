@@ -18,6 +18,7 @@ struct PeriodicitySummary {
 	std::vector<double> outlier_intervals_seconds;
 	bool enough_samples = false;
 	bool periodic = false;
+	bool possible_periodic = false;
 };
 
 enum class DiagnosticOutageTransition { none, started, ended };
@@ -91,5 +92,6 @@ inline PeriodicitySummary summarize_periodicity(const std::deque<int64_t>& event
 	out.variation_percent=out.mean_seconds>0 ? out.standard_deviation_seconds*100.0/out.mean_seconds : 0;
 	out.enough_samples=out.event_count>=minimum_events;
 	out.periodic=out.enough_samples && out.mean_seconds>0 && out.variation_percent<=maximum_variation_percent;
+	out.possible_periodic=out.interval_count>=2 && out.mean_seconds>0 && out.variation_percent<=maximum_variation_percent;
 	return out;
 }

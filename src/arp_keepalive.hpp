@@ -12,6 +12,10 @@
 
 #include "json.hpp"
 
+inline bool confirmed_outage_triggers_arp_keepalive(bool conclusive, bool connectivity_lost) {
+	return conclusive && connectivity_lost;
+}
+
 struct ArpKeepaliveConfig {
 	std::string mode = "disabled";
 	int interval_seconds = 5;
@@ -81,6 +85,7 @@ private:
 	Clock::time_point next_send_{}, automatic_until_{};
 	std::time_t enabled_at_ = 0, disabled_at_ = 0;
 	std::int64_t enabled_at_ms_ = 0, disabled_at_ms_ = 0;
+	std::int64_t last_request_sent_at_ms_ = 0, last_valid_response_at_ms_ = 0;
 	Pending pending_;
 	std::uint64_t sequence_ = 0, requests_sent_ = 0, responses_received_ = 0;
 	std::uint64_t timeouts_ = 0, errors_ = 0, mac_changes_ = 0;
@@ -94,6 +99,10 @@ private:
 	JSON incident_;
 	bool incident_active_ = false, gateway_recovered_ = false, internet_recovered_ = false;
 	struct LogJob { JSON record; std::string path; int max_bytes = 262144; std::size_t bytes = 0; };
+	JSON activity_periods_ = JSON(std::vector<JSON>{});
+	JSON current_activity_period_;
+	std::string last_activation_reason_;
+	std::uint64_t period_requests_start_ = 0, period_responses_start_ = 0;
 	mutable std::mutex log_mutex_;
 	std::condition_variable log_condition_;
 	std::deque<LogJob> log_queue_;

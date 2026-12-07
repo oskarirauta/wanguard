@@ -18,4 +18,11 @@ int main() {
 	assert(std::abs(tracker.seconds(CoverageState::planned_pause,now)-60.0)<0.01);
 	assert(std::abs(tracker.seconds(CoverageState::confirmed_downtime,now)-30.0)<0.01);
 	assert(tracker.state()==CoverageState::confirmed_downtime);
+	CoverageTracker windows;
+	auto base=CoverageTracker::Clock::time_point{};
+	windows.begin(CoverageState::available,base);
+	windows.transition(CoverageState::confirmed_downtime,base+std::chrono::seconds(10));
+	windows.transition(CoverageState::available,base+std::chrono::seconds(30));
+	assert(std::abs(windows.seconds_in_window(CoverageState::available,base+std::chrono::seconds(40),std::chrono::seconds(20))-10.0)<0.001);
+	assert(std::abs(windows.seconds_in_window(CoverageState::confirmed_downtime,base+std::chrono::seconds(40),std::chrono::seconds(40))-20.0)<0.001);
 }

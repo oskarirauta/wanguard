@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <ctime>
 #include <memory>
+#include <map>
 #include <sys/ioctl.h>
 #include <linux/kd.h>
 #include <fcntl.h>
@@ -144,6 +145,33 @@ Monitor::Monitor(std::chrono::steady_clock::time_point process_started,std::time
 	next_check(started), previous_metrics(started), last_heartbeat(started) {
 	std::string error;
 	reload(error);
+	if(!cfg.persistent_history_path.empty()) {
+		std::map<std::uint64_t, ConfirmedOutage> restored;
+		for(const auto& line:read_persistent_events(cfg.persistent_history_path,
+			static_cast<size_t>(cfg.persistent_history_bytes))) {
+			try {
+				JSON event_record=JSON::parse(line);
+				const std::string type=event_record["type"].to_string();
+				if(type!="diagnostic_outage_started" && type!="diagnostic_outage_recovered") continue;
+				JSON detail=JSON::parse(event_record["detail"].to_string());
+				const auto id=static_cast<std::uint64_t>(detail["outage_id"].to_number());
+				if(!id) continue;
+				auto& outage=restored[id]; outage.id=id;
+				outage.started_at_ms=detail["started_at_ms"].to_number();
+				outage.diagnosis=detail["diagnosis"].to_string();
+				if(type=="diagnostic_outage_recovered") {
+					outage.ended_at_ms=detail["ended_at_ms"].to_number();
+					outage.observed_duration_ms=detail["observed_duration_ms"].to_number();
+					outage.recovered=true;
+				}
+			} catch(...) {}
+		}
+		for(const auto& [id, outage]:restored) {
+			outage_statistics.restore(outage);
+			if(outage.started_at_ms > 0) connectivity_loss_times_ms.push_back(outage.started_at_ms);
+		}
+		while(connectivity_loss_times_ms.size()>32) connectivity_loss_times_ms.pop_front();
+	}
 	next_check=started+std::chrono::seconds(cfg.startup_grace);
 	checks=JSON::Object();
 	coverage.begin(!cfg.enabled?CoverageState::configuration_disabled:
@@ -224,10 +252,10 @@ bool Monitor::reload(std::string& error) {
 	const bool grace=startup_grace_remaining_seconds(started,now,cfg.startup_grace)>0;
 	next_check=grace?started+std::chrono::seconds(cfg.startup_grace):now;
 	if(changed_interface || was_enabled!=cfg.enabled || initial_load) {
+		outage_statistics.mark_unknown();
 		if(changed_interface) {
 			connectivity_lifecycle.change_interface();
-			connectivity_loss_times_ms.clear();
-			diagnostic_outages.reset();
+			// Keep already observed incidents when the selected WAN interface changes.
 			recovery_machine.end_outage();
 		} else {
 			connectivity_lifecycle.suspend();
@@ -366,6 +394,7 @@ void Monitor::event(const std::string& type,const std::string& detail) {
     if(!cfg.persistent_history_path.empty()) {
 		static const std::vector<std::string> persisted_types={
 			"monitor_starting","monitor_started","monitor_stopping","diagnosis_changed",
+			"diagnostic_outage_started","diagnostic_outage_recovered",
 			"connectivity_established",
 			"connectivity_lost","connectivity_restored","initial_connectivity_failure",
 			"monitor_pause_started","monitor_pause_ended","monitor_configuration_reloaded",
@@ -420,7 +449,8 @@ bool Monitor::pause(const std::string& reason,int duration_seconds,std::string& 
 	paused=true; pause_reason=reason; pause_started=now; pause_wall_started=std::time(nullptr); pause_duration_seconds=duration_seconds;
 	pause_deadline=duration_seconds?now+std::chrono::seconds(duration_seconds):std::chrono::steady_clock::time_point{};
 	coverage.transition(CoverageState::planned_pause,now);
-	connectivity_lifecycle.suspend(); connectivity_loss_times_ms.clear(); diagnostic_outages.reset();
+	outage_statistics.mark_unknown();
+	connectivity_lifecycle.suspend();
 	if(recovery_machine.phase()==RecoveryPhase::verifying) recovery_machine.cancel_verification();
 	event("monitor_pause_started","reason="+(reason.empty()?"unspecified":reason)+"; duration_seconds="+std::to_string(duration_seconds)+"; outage_interrupted="+(outage?"true":"false"));
 	outage=false; outage_connectivity_loss=false; failures=0; successes=0; sound(false);
@@ -569,21 +599,33 @@ void Monitor::apply(const ProbeSnapshot& result) {
 	JSON original_diagnosis; original_diagnosis["diagnosis"]=diagnosis;
 	original_diagnosis["reason"]=diagnosis_reason; original_diagnosis["confidence"]=diagnosis_confidence;
 	original_diagnosis["checks"]=checks;
-	const bool arp_incident = diagnosis_conclusive && (diagnosis=="gateway_unreachable" ||
-		(cfg.arp_keepalive_mode=="always" && connectivity_lost));
+	// Automatic keepalive follows every conclusive connectivity outage, not the
+	// lifecycle alarm threshold. Always mode remains active independently.
+	const bool arp_incident = confirmed_outage_triggers_arp_keepalive(diagnosis_conclusive, connectivity_lost);
 	update_arp_from_status(checks, arp_incident, original_diagnosis);
 	const bool gateway_reachable=checks["gateway_reachable"].to_bool();
 	const bool internet_reachable=checks["upstream_reachable"].to_bool() || checks["external_dns_resolves"].to_bool();
 	arp_keepalive.observe_diagnosis(gateway_reachable,internet_reachable,
 		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-	auto timeline_transition=diagnostic_outages.observe(diagnosis_conclusive,connectivity_lost,
-		std::chrono::duration_cast<std::chrono::milliseconds>(metric_now-started).count());
-	if(timeline_transition==DiagnosticOutageTransition::started) {
-		connectivity_loss_times_ms.push_back(std::chrono::duration_cast<std::chrono::milliseconds>(metric_now-started).count());
+	const auto wall_now_ms=std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::system_clock::now().time_since_epoch()).count();
+	auto outage_transition=outage_statistics.observe(diagnosis_conclusive,connectivity_lost,
+		wall_now_ms,metric_now,diagnosis);
+	if(outage_transition==OutageTransition::started) {
+		const auto start_elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(metric_now-started).count();
+		connectivity_loss_times_ms.push_back(wall_now_ms);
 		while(connectivity_loss_times_ms.size()>32) connectivity_loss_times_ms.pop_front();
-		JSON incident; incident["time_ms"]=(long long)std::time(nullptr)*1000;
-		incident["diagnosis"]=diagnosis; incident["reason"]=diagnosis_reason; incident["checks"]=checks;
+		JSON incident; incident["outage_id"]=static_cast<unsigned long long>(outage_statistics.active_id());
+		incident["started_at_ms"]=wall_now_ms; incident["diagnosis"]=diagnosis;
+		incident["reason"]=diagnosis_reason; incident["monotonic_elapsed_ms"]=start_elapsed;
 		event("diagnostic_outage_started",incident.dump_minified());
+	} else if(outage_transition==OutageTransition::recovered) {
+		const auto& incident=outage_statistics.records().back();
+		JSON summary; summary["outage_id"]=static_cast<unsigned long long>(incident.id);
+		summary["started_at_ms"]=incident.started_at_ms; summary["ended_at_ms"]=incident.ended_at_ms;
+		summary["observed_duration_ms"]=incident.observed_duration_ms;
+		summary["diagnosis"]=incident.diagnosis; summary["recovered"]=true;
+		event("diagnostic_outage_recovered",summary.dump_minified());
 	}
     if(diagnosis!=previous_diagnosis) {
         event(previous_diagnosis=="starting"?"monitor_started":"diagnosis_changed",previous_diagnosis+" -> "+diagnosis+": "+diagnosis_reason);
@@ -825,7 +867,6 @@ JSON Monitor::status() const {
 		j["pause_duration_seconds"]=pause_duration_seconds;
 		j["pause_remaining_seconds"]=pause_duration_seconds?std::max<long long>(0,std::chrono::duration_cast<std::chrono::seconds>(pause_deadline-now).count()):0;
 	}
-	j["coverage"]=coverage_status(now);
     j["uptime_seconds"]=(long long)std::chrono::duration_cast<std::chrono::seconds>(now-started).count();
     j["outage_seconds"]=outage?(long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-outage_started).count():0;
     j["interface"]=cfg.wan; j["recovery_action"]=cfg.recovery;
@@ -835,10 +876,128 @@ JSON Monitor::status() const {
     j["connectivity_losses"]=connectivity_lifecycle.losses_count();
     j["connectivity_establishments"]=connectivity_lifecycle.establishments_count();
     j["connectivity_restorations"]=connectivity_lifecycle.restorations_count();
+	const auto active_duration=outage_statistics.active_duration_ms(now);
+	JSON outage_summary;
+	outage_summary["scope"]=cfg.persistent_history_path.empty()?"current_daemon_session":"retained_persistent_history_plus_current_session";
+	outage_summary["confirmed_outages"]=static_cast<unsigned long long>(outage_statistics.confirmed_total());
+	outage_summary["recovered_outages"]=static_cast<unsigned long long>(outage_statistics.recovered_total());
+	outage_summary["active_outage"]=outage_statistics.currently_confirmed_down();
+	outage_summary["unrecovered_incident"]=outage_statistics.active();
+	outage_summary["active_duration_seconds"]=static_cast<double>(active_duration)/1000.0;
+	outage_summary["total_observed_downtime_seconds"]=static_cast<double>(outage_statistics.downtime_total_ms())/1000.0;
+	outage_summary["retained_incident_limit"]=OutageStatistics::retained_limit;
+	JSON incidents(std::vector<JSON>{});
+	double duration_sum=static_cast<double>(outage_statistics.completed_duration_total_ms())/1000.0;
+	const auto& outage_records=outage_statistics.records();
+	for(size_t i=0;i<outage_records.size();++i) {
+		const auto& record=outage_records[i]; JSON item;
+		item["id"]=static_cast<unsigned long long>(record.id);
+		item["started_at_ms"]=record.started_at_ms; item["ended_at_ms"]=record.ended_at_ms;
+		item["observed_duration_seconds"]=static_cast<double>(record.recovered?record.observed_duration_ms:(i+1==outage_records.size()?active_duration:record.observed_duration_ms))/1000.0;
+		item["diagnosis"]=record.diagnosis; item["recovered"]=record.recovered;
+		incidents.append(item);
+	}
+	outage_summary["recent_incidents"]=incidents;
+	JSON diagnosis_counts;
+	for(const auto& [name,count]:outage_statistics.diagnosis_counts())
+		diagnosis_counts[name]=static_cast<unsigned long long>(count);
+	outage_summary["diagnosis_counts"]=diagnosis_counts;
+	outage_summary["completed_duration_sample_count"]=static_cast<unsigned long long>(outage_statistics.recovered_total());
+	outage_summary["average_completed_duration_seconds"]=outage_statistics.recovered_total()?duration_sum/outage_statistics.recovered_total():0;
+	outage_summary["shortest_completed_duration_seconds"]=static_cast<double>(outage_statistics.shortest_duration_ms())/1000.0;
+	outage_summary["longest_completed_duration_seconds"]=static_cast<double>(outage_statistics.longest_duration_ms())/1000.0;
+	outage_summary["latest_outage_started_at_ms"]=outage_records.empty()?0:outage_records.back().started_at_ms;
+	outage_summary["latest_outage_ended_at_ms"]=outage_records.empty()?0:outage_records.back().ended_at_ms;
+	JSON coverage_json=coverage_status(now);
+	double available=coverage_json["available_seconds"].to_float();
+	double degraded=coverage_json["dns_degraded_seconds"].to_float();
+	double downtime=coverage_json["confirmed_downtime_seconds"].to_float();
+	double tracked=std::chrono::duration<double>(now-started).count();
+	double known=available+degraded+downtime;
+	coverage_json["tracking_elapsed_seconds"]=tracked;
+	coverage_json["known_state_seconds"]=known;
+	coverage_json["unknown_or_unmeasured_seconds"]=std::max(0.0,tracked-known);
+	coverage_json["overall_measurement_coverage_percent"]=tracked>0?100.0*known/tracked:0.0;
+	coverage_json["connectivity_availability_percent"]=(known-downtime)>0?100.0*(known-downtime)/known:0.0;
+	j["coverage"]=coverage_json;
+	j["diagnostic_outages"]=outage_summary;
+	JSON windows;
+	const std::vector<std::pair<std::string,long long>> window_specs={{"1h",3600},{"12h",43200},{"24h",86400},{"7d",604800},{"all",0}};
+	for(const auto& [name,requested_seconds]:window_specs) {
+		const double window_elapsed=requested_seconds?std::min<double>(tracked,requested_seconds):tracked;
+		const auto requested=std::chrono::seconds(static_cast<long long>(window_elapsed));
+		double w_available=coverage.seconds_in_window(CoverageState::available,now,requested);
+		double w_degraded=coverage.seconds_in_window(CoverageState::dns_degraded,now,requested);
+		double w_downtime=coverage.seconds_in_window(CoverageState::confirmed_downtime,now,requested);
+		const double w_known=w_available+w_degraded+w_downtime;
+		JSON window;
+		window["requested_seconds"]=requested_seconds;
+		window["actual_tracking_seconds"]=window_elapsed;
+		window["history_truncated"]=coverage.history_truncated();
+		window["available_seconds"]=w_available;
+		window["dns_degraded_seconds"]=w_degraded;
+		window["confirmed_downtime_seconds"]=w_downtime;
+		window["known_state_seconds"]=w_known;
+		window["unknown_or_unmeasured_seconds"]=std::max(0.0,window_elapsed-w_known);
+		window["measurement_coverage_percent"]=window_elapsed>0?100.0*w_known/window_elapsed:0.0;
+		window["connectivity_availability_percent"]=w_known>0?100.0*(w_known-w_downtime)/w_known:0.0;
+		std::uint64_t outage_count=0,recovered_count=0;
+		double completed_seconds=0,shortest=0,longest=0;
+		const auto wall_now_ms=static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+		const auto cutoff_ms=requested_seconds?wall_now_ms-static_cast<std::int64_t>(window_elapsed*1000.0):0;
+		bool details_truncated=outage_statistics.confirmed_total()>outage_records.size();
+		for(const auto& record:outage_records) {
+			if(requested_seconds && record.current_session_timing) {
+				const auto cutoff=now-requested;
+				if(record.steady_started_at<cutoff) continue;
+			} else if(cutoff_ms && record.started_at_ms<cutoff_ms) continue;
+			++outage_count;
+			if(record.recovered) {
+				++recovered_count;
+				const double seconds=record.observed_duration_ms/1000.0;
+				completed_seconds+=seconds;
+				shortest=shortest==0?seconds:std::min(shortest,seconds);
+				longest=std::max(longest,seconds);
+			}
+		}
+		if(requested_seconds==0) {
+			outage_count=outage_statistics.confirmed_total();
+			recovered_count=outage_statistics.recovered_total();
+			completed_seconds=static_cast<double>(outage_statistics.completed_duration_total_ms())/1000.0;
+			shortest=static_cast<double>(outage_statistics.shortest_duration_ms())/1000.0;
+			longest=static_cast<double>(outage_statistics.longest_duration_ms())/1000.0;
+		}
+		window["confirmed_outages"]=outage_count;
+		window["recovered_outages"]=recovered_count;
+		window["incident_details_truncated"]=details_truncated;
+		const bool active_in_window=outage_statistics.active() && !outage_records.empty() &&
+			(!requested_seconds || (outage_records.back().current_session_timing ?
+				outage_records.back().steady_started_at>=now-requested : outage_records.back().started_at_ms>=cutoff_ms));
+		window["active_outage"]=active_in_window;
+		window["average_completed_outage_seconds"]=recovered_count?completed_seconds/recovered_count:0;
+		window["shortest_completed_outage_seconds"]=shortest;
+		window["longest_completed_outage_seconds"]=longest;
+		windows[name]=window;
+	}
+	j["statistics_windows"]=windows;
+	JSON persistence;
+	persistence["enabled"]=!cfg.persistent_history_path.empty();
+	persistence["path"]=cfg.persistent_history_path;
+	persistence["max_events"]=cfg.persistent_history_size;
+	persistence["max_bytes"]=cfg.persistent_history_bytes;
+	persistence["aggregate_scope"]=cfg.persistent_history_path.empty()?
+		"current daemon session only; no persistent event history configured":
+		"restored retained outage events plus current daemon session; history is bounded by configured limits";
+	j["history_persistence"]=persistence;
 	    auto periodicity=summarize_periodicity(connectivity_loss_times_ms);
-	JSON period; period["status"]=!periodicity.enough_samples?"insufficient_samples":periodicity.periodic?"regular_spacing_observed":"no_regular_spacing_observed";
+	std::string periodicity_status="insufficient_samples";
+	if(periodicity.enough_samples) periodicity_status=periodicity.periodic?"confirmed_regular_spacing":"irregular_spacing_observed";
+	else if(periodicity.possible_periodic) periodicity_status="possible_periodic_spacing";
+	else if(periodicity.interval_count>0) periodicity_status="insufficient_samples";
+	JSON period; period["status"]=periodicity_status;
 	period["periodic"]=periodicity.periodic; period["event_count"]=periodicity.event_count;
 	period["interval_count"]=periodicity.interval_count; period["minimum_events"]=5;
+	period["preliminary_samples_required"]=3; period["possible_periodic_pattern"]=periodicity.possible_periodic;
 	period["outlier_count"]=periodicity.outlier_count;
 	period["outlier_threshold_seconds"]=periodicity.outlier_threshold_seconds;
 	JSON outliers(std::vector<JSON>{}); for(double value:periodicity.outlier_intervals_seconds) outliers.append(JSON(value));
@@ -847,6 +1006,7 @@ JSON Monitor::status() const {
 	period["mean_seconds"]=periodicity.mean_seconds; period["median_seconds"]=periodicity.median_seconds;
 	period["standard_deviation_seconds"]=periodicity.standard_deviation_seconds;
 	period["variation_percent"]=periodicity.variation_percent; period["check_interval_seconds"]=cfg.interval;
+	period["confidence"]=periodicity.enough_samples?(periodicity.periodic?"confirmed":"sufficient_samples_irregular"):(periodicity.possible_periodic?"preliminary":"insufficient_data");
 	period["sample_definition"]="One sample per contiguous conclusive diagnostic connectivity outage; lifecycle threshold events and heartbeats are not counted separately.";
 	j["periodicity"]=period;
     j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());

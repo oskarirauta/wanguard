@@ -20,7 +20,12 @@ inferring their cause.
 An operational pause is separate from the UCI enabled setting; it can be
 indefinite or time limited and records its reason and end mode. Coverage totals
 separate measured connectivity, confirmed downtime, DNS degradation, unknown
-time, soft start, configured disablement, and planned pauses.
+time, soft start, configured disablement, and planned pauses. Diagnostic outage
+totals count each contiguous conclusive loss episode independently of the
+longer connectivity-lifecycle thresholds; inconclusive probe gaps remain
+unknown. Periodicity reports preliminary patterns separately from a confirmed
+assessment. ARP keepalive status distinguishes configured mode from actual
+socket activity and reports successful sends, replies and errors.
 
 The shipped monitor configuration is disabled until reviewed and enabled.
 If `/etc/config/wanguard` is missing, the daemon creates a disabled example

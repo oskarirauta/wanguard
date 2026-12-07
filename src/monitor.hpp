@@ -13,6 +13,7 @@
 #include "lifecycle.hpp"
 #include "startup.hpp"
 #include "periodicity.hpp"
+#include "outage_statistics.hpp"
 #include "coverage.hpp"
 #include "arp_keepalive.hpp"
 
@@ -73,7 +74,7 @@ private:
     bool persistent_history_warning = false;
     std::deque<JSON> events;
     std::deque<int64_t> connectivity_loss_times_ms;
-    DiagnosticOutageTimeline diagnostic_outages;
+    OutageStatistics outage_statistics;
     JSON checks;
     std::string diagnosis = "starting";
     std::string diagnosis_reason = "No completed check cycle yet.";

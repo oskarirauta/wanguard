@@ -280,8 +280,18 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 	if (active_) {
 		state_ = "active";
 		state_reason_ = reason;
+		last_activation_reason_ = reason;
 		enabled_at_ms_ = wall_ms;
 		enabled_at_ = static_cast<std::time_t>(wall_ms / 1000);
+		current_activity_period_ = JSON::Object();
+		current_activity_period_["started_at_ms"] = wall_ms;
+		current_activity_period_["activation_reason"] = reason;
+		current_activity_period_["mode"] = config_.mode;
+		current_activity_period_["device"] = device_;
+		current_activity_period_["source_ipv4"] = source_ipv4_;
+		current_activity_period_["gateway_ipv4"] = gateway_ipv4_;
+		period_requests_start_ = requests_sent_;
+		period_responses_start_ = responses_received_;
 		next_send_ = now;
 		log_transition("activated", reason, wall_ms, original);
 		if (incident_active_) {
@@ -293,6 +303,12 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 		state_reason_ = reason;
 		disabled_at_ms_ = wall_ms;
 		disabled_at_ = static_cast<std::time_t>(wall_ms / 1000);
+		current_activity_period_["ended_at_ms"] = wall_ms;
+		current_activity_period_["deactivation_reason"] = reason;
+		current_activity_period_["requests_sent"] = requests_sent_ - period_requests_start_;
+		current_activity_period_["responses_received"] = responses_received_ - period_responses_start_;
+		activity_periods_.append(current_activity_period_);
+		while (activity_periods_.size() > 128) activity_periods_.erase(0);
 		log_transition("deactivated", reason, wall_ms);
 		finalize_incident(reason, wall_ms);
 		close_socket();
@@ -362,12 +378,14 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 		return;
 	}
 	applicable_ = true;
-	if (changed_target || (active_ && fd_ < 0)) {
+	// Retry a previously failed open even when the WAN tuple did not change.
+	// Otherwise the next configuration pass could mark the keepalive active
+	// with fd_ still closed, silently sending no packets.
+	if (fd_ < 0) {
 		if (!open_socket()) {
 			state_ = "error";
 			state_reason_ = last_error_;
-			if (active_)
-				set_active(false, "raw ARP socket unavailable", JSON(), now, wall_ms);
+			if (active_) set_active(false, "raw ARP socket unavailable", JSON(), now, wall_ms);
 			return;
 		}
 	}
@@ -385,6 +403,7 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 		last_error_ = "invalid IPv4 source or gateway address";
 		++errors_;
 		log_transition("send_error", last_error_, wall_ms);
+		next_send_ = now + std::chrono::seconds(config_.interval_seconds);
 		return;
 	}
 	std::array<unsigned char, ethernet_arp_size> packet{};
@@ -404,6 +423,7 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 	if (!parse_mac(local_mac_, local)) {
 		++errors_;
 		last_error_ = "invalid local Ethernet address";
+		next_send_ = now + std::chrono::seconds(config_.interval_seconds);
 		return;
 	}
 	std::memcpy(packet.data() + 6, local, 6);
@@ -438,6 +458,7 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 		return;
 	}
 	++requests_sent_;
+	last_request_sent_at_ms_ = wall_ms;
 	++sequence_;
 	pending_.valid = true;
 	pending_.sequence = sequence_;
@@ -470,6 +491,7 @@ void ArpKeepalive::finish_pending(const std::string& result, int error, const st
 	record["mode"] = config_.mode;
 	if (!mac.empty()) record["reply_mac"] = mac;
 	if (result == "reply") {
+		last_valid_response_at_ms_ = wall_ms;
 		++responses_received_;
 		++rtt_count_;
 		rtt_total_ms_ += elapsed;
@@ -572,6 +594,7 @@ void ArpKeepalive::observe_diagnosis(bool gateway_reachable, bool internet_reach
 JSON ArpKeepalive::status(Clock::time_point now) const {
 	JSON result;
 	result["mode"] = config_.mode;
+	result["configured_mode"] = config_.mode;
 	result["state"] = state_;
 	result["active"] = active_;
 	result["applicable"] = applicable_;
@@ -598,12 +621,23 @@ JSON ArpKeepalive::status(Clock::time_point now) const {
 	result["maximum_rtt_ms"] = max_rtt_ms_;
 	result["enabled_at"] = static_cast<long long>(enabled_at_);
 	result["enabled_at_ms"] = enabled_at_ms_;
+	result["last_activation_reason"] = last_activation_reason_;
+	result["last_request_sent_at_ms"] = last_request_sent_at_ms_;
+	result["last_valid_response_at_ms"] = last_valid_response_at_ms_;
 	result["disabled_at"] = static_cast<long long>(disabled_at_);
 	result["disabled_at_ms"] = disabled_at_ms_;
 	result["outages_before_activation"] = outages_before_active_;
 	result["outages_during_keepalive"] = outages_while_active_;
 	result["recoveries_after_activation"] = recoveries_after_activation_;
 	result["last_error"] = last_error_;
+	result["activity_periods"] = activity_periods_;
+	if (active_) {
+		JSON current = current_activity_period_;
+		current["requests_sent"] = requests_sent_ - period_requests_start_;
+		current["responses_received"] = responses_received_ - period_responses_start_;
+		current["active"] = true;
+		result["current_activity_period"] = current;
+	}
 	result["incidents"] = incident_history_;
 	if (incident_active_) result["current_incident"] = incident_;
 	return result;

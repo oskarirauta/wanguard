@@ -86,14 +86,24 @@ storage under `/etc` that survives a reboot.
 
 ### ARP keepalive
 
-Gateway ARP keepalive is off by default. In `automatic` mode, a confirmed
-gateway outage starts ARP probing of the configured gateway for the hold
-period; in `always` mode, probing runs whenever the WAN link is an eligible
-Ethernet IPv4 gateway, even with monitoring disabled. Probing never triggers
-recovery on its own; it records gateway reachability evidence alongside the
-diagnosis. `status` reports the keepalive state and counters under
-`arp_keepalive`, and `arp_log` returns recent log records. Only Ethernet
-WAN links qualify; PPP and similar links report `not_applicable`.
+Gateway ARP keepalive is off by default. In `automatic` mode, any conclusive
+diagnostic connectivity-loss sample starts or renews ARP probing for the
+configured hold period; this is independent of the longer lifecycle/recovery
+threshold. `always` probes whenever the WAN link is an eligible Ethernet IPv4
+gateway, and `disabled` never opens the raw socket. ARP replies are evidence of
+local gateway reachability only: they do not establish Internet reachability
+and do not trigger recovery. Only Ethernet WAN links qualify; PPP and similar
+links report `not_applicable`.
+
+The `status.arp_keepalive` object distinguishes `configured_mode`, runtime
+`state`, and `active`. It exposes the socket/target error, activation reason,
+interface and addresses, interval and remaining automatic hold, successful
+send count, valid reply count, timeouts, send/receive errors, RTT summary and
+the last send/reply timestamps. A send is counted only after `sendto()` accepts
+the complete request. The bounded `activity_periods` records allow outage
+timing to be compared with keepalive-active periods; timing correlation alone
+does not prove that keepalive caused recovery. `arp_log` provides bounded
+per-query records when configured.
 
 ### Persistent event history
 
@@ -123,7 +133,11 @@ can temporarily delay ubus responses when history is read or updated.
 
 The ubus `history` method returns the persistent records plus current-session
 events, deduplicated. It remains bounded by the persistent file limit and the
-in-memory session limit. Set the path back to an empty string and reload to
+in-memory session limit. Diagnostic outage start and recovery records are
+persisted alongside the existing significant events. The periodicity sample
+window is bounded to 32 outage starts; with three events Wanguard can report a
+preliminary pattern, while five events are still required for a confirmed
+regular/irregular assessment. Set the path back to an empty string and reload to
 disable persistence; the existing file is left in place for the administrator
 to archive or remove.
 
@@ -146,10 +160,24 @@ starts a fresh measurement sequence. The reason and pause start/end are kept in
 history.
 
 `status` includes the current diagnosis, confidence, conclusive flag, evidence
-from the latest check, check age, connectivity lifecycle, coverage, and
-recovery state. During pause, the operational state is `paused`; the diagnosis
-and connectivity state describe the last known measurement. Check age and
-staleness fields show that those observations are not current.
+from the latest check, check age, connectivity lifecycle, coverage, diagnostic
+outage statistics, time-window summaries, periodicity and recovery state.
+`diagnostic_outages` counts each contiguous conclusive diagnostic loss episode;
+short incidents are included. `connectivity_losses` and related lifecycle
+counters are separate threshold-driven transitions and must not be read as the
+total outage count. Outage durations use the monotonic clock and are observed
+between measurement samples, so they are estimates at the probe cadence. An
+inconclusive measurement creates unknown time rather than declaring recovery.
+
+The 1h, 12h, 24h, 7d and `all` coverage windows report their actual measured
+coverage and flag when the bounded transition ledger has truncated older
+detail. The `all` window covers the current daemon session. Outage totals are
+session-scoped unless optional persistent history is enabled; after restart,
+only outage events still present in the bounded persistent history can be
+restored. No lifetime retention beyond the configured event limits is claimed.
+During pause, the operational state is `paused`; diagnosis and connectivity
+state describe the last known measurement. Check age and staleness fields show
+that those observations are not current.
 
 `history` is the event timeline. It records state transitions and selected
 configuration, pause, and recovery events rather than every probe. The memory
