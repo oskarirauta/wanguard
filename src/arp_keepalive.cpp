@@ -210,9 +210,67 @@ void ArpKeepalive::log_worker() {
 			job = std::move(log_queue_.front());
 			log_queue_.pop_front();
 			log_queue_bytes_ -= job.bytes;
+			log_write_active_ = true;
 		}
 		write_log_record(job.record, job.path, job.max_bytes);
+		{
+			std::lock_guard<std::mutex> lock(log_mutex_);
+			log_write_active_ = false;
+		}
+		log_condition_.notify_all();
 	}
+}
+
+bool ArpKeepalive::reset_history(std::string& error) {
+	std::unique_lock<std::mutex> lock(log_mutex_);
+	log_condition_.wait(lock, [this] { return log_queue_.empty() && !log_write_active_; });
+	const std::string paths[] = { config_.log_path, config_.log_path + ".1" };
+	for (const auto& path : paths) {
+		if (!path_valid(path)) continue;
+		struct stat st{};
+		if (lstat(path.c_str(), &st) < 0) {
+			if (errno == ENOENT) continue;
+			error = path + ": " + std::strerror(errno);
+			return false;
+		}
+		if (!S_ISREG(st.st_mode)) {
+			error = path + ": refusing to remove a non-regular history object";
+			return false;
+		}
+		if (unlink(path.c_str()) < 0) {
+			error = path + ": " + std::strerror(errno);
+			return false;
+		}
+	}
+	recent_log_.clear();
+	log_dropped_ = 0;
+	requests_sent_ = responses_received_ = timeouts_ = errors_ = mac_changes_ = 0;
+	rtt_count_ = 0; rtt_total_ms_ = 0; last_rtt_ms_ = max_rtt_ms_ = -1;
+	rtt_samples_ms_.clear(); last_request_sent_at_ms_ = last_valid_response_at_ms_ = 0;
+	period_requests_start_ = period_responses_start_ = period_timeouts_start_ = period_errors_start_ = 0;
+	period_outages_ = outages_before_active_ = outages_while_active_ = recoveries_after_activation_ = 0;
+	activity_periods_ = JSON(std::vector<JSON>{});
+	incident_history_ = JSON(std::vector<JSON>{});
+	if (incident_active_) {
+		// Keep the real live condition, but make its post-reset evidence start
+		// at the reset boundary so pre-reset counters and diagnosis are cleared.
+		incident_ = JSON::Object();
+		incident_["started_at_ms"] = wall_now_ms();
+		incident_["keepalive_activation_reason"] = "history_reset_during_active_incident";
+	}
+	if (active_) {
+		current_activity_period_ = JSON::Object();
+		current_activity_period_["started_at_ms"] = wall_now_ms();
+		current_activity_period_["activation_reason"] = "history_reset_while_active";
+		current_activity_period_["mode"] = config_.mode;
+		current_activity_period_["device"] = device_;
+		current_activity_period_["source_ipv4"] = source_ipv4_;
+		current_activity_period_["gateway_ipv4"] = gateway_ipv4_;
+		period_requests_start_ = period_responses_start_ = period_timeouts_start_ = period_errors_start_ = requests_sent_;
+		period_outages_ = 0;
+	}
+	error.clear();
+	return true;
 }
 
 void ArpKeepalive::write_log_record(const JSON& record, const std::string& path, int max_bytes) {
@@ -301,6 +359,9 @@ void ArpKeepalive::set_active(bool active, const std::string& reason,
 		enabled_at_ms_ = wall_ms;
 		enabled_at_ = static_cast<std::time_t>(wall_ms / 1000);
 		current_activity_period_ = JSON::Object();
+		// Match BusyBox arping: start every activity with broadcast and use a
+		// unicast target only after receiving a valid ARP reply in this period.
+		observed_mac_.clear();
 		current_activity_period_["started_at_ms"] = wall_ms;
 		current_activity_period_["activation_reason"] = reason;
 		current_activity_period_["mode"] = config_.mode;
@@ -364,6 +425,9 @@ void ArpKeepalive::configure(const ArpKeepaliveConfig& config, const std::string
 	neighbor_mac_ = neighbor_mac;
 	link_eligible_ = link_eligible;
 	if (changed_target) {
+		// Neighbour-cache state is not a fresh ARP response for this activity.
+		// Learn unicast destinations only from a validated reply on our socket.
+		observed_mac_.clear();
 		if (active_)
 			close_socket();
 		if (!old_device.empty() && (old_device != device_ || old_source != source_ipv4_ || old_gateway != gateway_ipv4_))
@@ -453,13 +517,12 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 	}
 	std::array<unsigned char, ethernet_arp_size> packet{};
 	auto* destination = const_cast<unsigned char*>(broadcast_mac);
-	std::string destination_text = "ff:ff:ff:ff:ff:ff";
 	std::string query_type = "broadcast";
 	unsigned char unicast[6]{};
-	if (parse_mac(neighbor_mac_, unicast) && (unicast[0] & 1) == 0) {
+	if (parse_mac(observed_mac_, unicast) && (unicast[0] & 1) == 0 &&
+		std::memcmp(unicast, broadcast_mac, 6) != 0) {
 		std::memcpy(packet.data(), unicast, 6);
 		destination = unicast;
-		destination_text = mac_string(unicast);
 		query_type = "unicast";
 	} else {
 		std::memcpy(packet.data(), destination, 6);
@@ -480,7 +543,10 @@ void ArpKeepalive::send_query(Clock::time_point now, std::int64_t wall_ms) {
 	arp[6] = 0; arp[7] = 1;			// ARP request
 	std::memcpy(arp + 8, local, 6);
 	std::memcpy(arp + 14, &source.s_addr, 4);
-	std::memset(arp + 18, 0, 6);		// unknown target hardware address
+	if (query_type == "unicast")
+		std::memcpy(arp + 18, destination, 6);
+	else
+		std::memcpy(arp + 18, broadcast_mac, 6);
 	std::memcpy(arp + 24, &target.s_addr, 4);
 	sockaddr_ll peer{};
 	peer.sll_family = AF_PACKET;
@@ -580,6 +646,9 @@ void ArpKeepalive::finish_pending(const std::string& result, int error, const st
 		++timeouts_;
 		last_error_ = "ARP reply timeout";
 		log_record(record, true);
+		// A learned peer may have changed address while we were probing.
+		// Retry discovery with broadcast after a unicast timeout.
+		if (pending_.query_type == "unicast") observed_mac_.clear();
 	} else {
 		++errors_;
 		last_error_ = error ? std::strerror(error) : result;

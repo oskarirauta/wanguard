@@ -53,7 +53,7 @@ use its ubus `reload` method or restart that process after editing UCI.
 | `history.limits.persistent_max_bytes` | Maximum file size, bytes | `262144` |
 | `alert.local.pcspeaker` | Optional local PC-speaker alarm | `0` |
 | `arp_keepalive.keepalive.mode` | `disabled`, `automatic`, or `always` | `disabled` |
-| `arp_keepalive.keepalive.interval` | Seconds between ARP queries | `5` |
+| `arp_keepalive.keepalive.interval` | Seconds between ARP queries | `1` for new configurations; existing explicit values are preserved |
 | `arp_keepalive.keepalive.automatic_hold` | Probing hold after a confirmed gateway outage, seconds | `1800` |
 | `arp_keepalive.keepalive.log_level` | `off`, `anomalies`, or `full` | `anomalies` |
 | `arp_keepalive.keepalive.log_path` | ARP log file (only under `/tmp/` or `/var/log/`) | `/tmp/wanguard-arp.log` |
@@ -105,6 +105,13 @@ timing to be compared with keepalive-active periods; timing correlation alone
 does not prove that keepalive caused recovery. `arp_log` provides bounded
 per-query records when configured.
 
+Each activity period begins with a broadcast request. Wanguard learns the
+gateway MAC only from a validated reply during that period, then sends unicast
+requests with the learned MAC in both Ethernet and ARP target fields. A unicast
+timeout clears the learned peer so discovery resumes with broadcast. The
+default interval for a new configuration is one second; migration preserves an
+explicit interval already present in an existing configuration.
+
 ### Persistent event history
 
 Persistent history is opt-in. Leave `persistent_path` empty for memory-only
@@ -149,6 +156,8 @@ The daemon exposes these methods:
 ubus call wanguard status
 ubus call wanguard history
 ubus call wanguard arp_log
+ubus call wanguard start_session
+ubus call wanguard reset_history
 ubus call wanguard reload
 ubus call wanguard pause '{"duration":300,"reason":"WAN maintenance"}'
 ubus call wanguard resume '{"reason":"maintenance complete"}'
@@ -179,6 +188,14 @@ detailed JSONL event file remains independently bounded. Without persistent
 history, aggregates cover only the current daemon session. With persistence,
 aggregate totals survive bounded event-log rotation; recent incident details
 and interval samples remain bounded and report their retention limits.
+`start_session` begins a new separately counted monitoring period without
+deleting older evidence. Up to 32 completed session summaries, including
+coverage, outage, periodicity and ARP totals, are retained in the persistent
+snapshot when persistence is enabled. `reset_history` clears known Wanguard
+events and statistics and begins a new session while preserving UCI settings
+and actual keepalive activity. Both actions reject an in-progress measurement;
+Reset all also drains the bounded ARP log writer before deleting its configured
+history files.
 During pause, the operational state is `paused`; diagnosis and connectivity
 state describe the last known measurement. Check age and staleness fields show
 that those observations are not current.

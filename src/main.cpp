@@ -13,7 +13,7 @@
 #include <limits>
 
 #ifndef WANGUARD_VERSION
-#define WANGUARD_VERSION "0.9.8"
+#define WANGUARD_VERSION "0.9.9"
 #endif
 
 extern std::unique_ptr<ubus> bus;
@@ -75,6 +75,8 @@ int main(int argc,char** argv) {
             { .name="status", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->status(); } },
             { .name="history", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r["events"]=monitor->history(); } },
             { .name="arp_log", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->arp_log(); } },
+            { .name="start_session", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ std::string error; const bool ok=monitor->start_session(error); r["ok"]=ok; if(!ok) r["error"]=error; } },
+            { .name="reset_history", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ std::string error; const bool ok=monitor->reset_history(error); r["ok"]=ok; if(!ok) r["error"]=error; } },
             { .name="reload", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ std::string error;
                 const bool ok=monitor->reload(error);
                 r["ok"]=ok;

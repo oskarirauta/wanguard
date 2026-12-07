@@ -79,7 +79,7 @@ def main():
     run_case("wanguard.monitor=monitor\nwanguard.monitor.enabled=1\n",
              "wanguard.monitor=monitor\nwanguard.monitor.enabled=1\n"
              "wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=disabled\n"
-             "wanguard.keepalive.interval=5\nwanguard.keepalive.automatic_hold=1800\n"
+             "wanguard.keepalive.interval=1\nwanguard.keepalive.automatic_hold=1800\n"
              "wanguard.keepalive.log_level=anomalies\nwanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
              "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.slow_threshold_ms=250\n")
     run_case("wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=always\n"
@@ -88,6 +88,13 @@ def main():
              "wanguard.keepalive.interval=1\nwanguard.keepalive.automatic_hold=1800\n"
              "wanguard.monitor=monitor\n"
              "wanguard.keepalive.log_level=anomalies\nwanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
+             "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.slow_threshold_ms=250\n")
+    run_case("wanguard.monitor=monitor\nwanguard.keepalive=arp_keepalive\n"
+             "wanguard.keepalive.mode=always\nwanguard.keepalive.interval=5\n",
+             "wanguard.monitor=monitor\nwanguard.keepalive=arp_keepalive\n"
+             "wanguard.keepalive.mode=always\nwanguard.keepalive.interval=5\n"
+             "wanguard.keepalive.automatic_hold=1800\nwanguard.keepalive.log_level=anomalies\n"
+             "wanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
              "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.slow_threshold_ms=250\n")
     run_case("wanguard.main=monitor\nwanguard.main.enabled=1\n"
              "wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=always\n"

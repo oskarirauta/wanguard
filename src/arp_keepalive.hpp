@@ -7,6 +7,7 @@
 #include <deque>
 #include <array>
 #include <mutex>
+#include <condition_variable>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,7 +20,7 @@ inline bool confirmed_outage_triggers_arp_keepalive(bool conclusive, bool connec
 
 struct ArpKeepaliveConfig {
 	std::string mode = "disabled";
-	int interval_seconds = 5;
+	int interval_seconds = 1;
 	int automatic_hold_seconds = 1800;
 	std::string log_level = "anomalies";
 	std::string log_path = "/tmp/wanguard-arp.log";
@@ -49,6 +50,7 @@ public:
 	bool needs_fast_poll() const { return active_; }
 	JSON status(Clock::time_point now) const;
 	JSON log() const;
+	bool reset_history(std::string& error);
 
 private:
 	struct Pending {
@@ -116,5 +118,6 @@ private:
 	std::size_t log_queue_bytes_ = 0;
 	std::thread log_thread_;
 	bool log_stopping_ = false;
+	bool log_write_active_ = false;
 	std::uint64_t log_dropped_ = 0;
 };

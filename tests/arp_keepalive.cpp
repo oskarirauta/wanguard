@@ -14,43 +14,91 @@
 #include <string>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <thread>
+#include <atomic>
 #include <unistd.h>
 
 namespace {
 constexpr std::size_t eth_arp_len = 42;
 
-void reply_once(const char* device, int delay_ms = 0) {
+void reply_expected(const char* device, const char* expected_mac, bool expect_broadcast, int delay_ms = 0,
+		std::chrono::steady_clock::time_point* captured_at = nullptr, std::atomic<bool>* ready = nullptr) {
 	unsigned int index = if_nametoindex(device);
 	assert(index);
 	int fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ARP));
 	assert(fd >= 0);
 	sockaddr_ll local{}; local.sll_family=AF_PACKET; local.sll_protocol=htons(ETH_P_ARP); local.sll_ifindex=index;
 	assert(bind(fd,reinterpret_cast<sockaddr*>(&local),sizeof(local))==0);
+	if (ready) ready->store(true, std::memory_order_release);
 	std::array<unsigned char,2048> request{};
-	ssize_t n=recv(fd,request.data(),request.size(),0);
-	assert(n>=static_cast<ssize_t>(eth_arp_len));
-	assert(request[12]==0x08 && request[13]==0x06 && request[21]==1);
 	std::array<unsigned char,eth_arp_len> response{};
 	unsigned char peer_mac[6]{};
 	int control=socket(AF_INET,SOCK_DGRAM,0); assert(control>=0);
 	ifreq req{}; std::snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",device);
 	assert(ioctl(control,SIOCGIFHWADDR,&req)==0);
 	std::memcpy(peer_mac,req.ifr_hwaddr.sa_data,6); ::close(control);
+	unsigned char expected[6]{}; unsigned int m[6]{};
+	assert(std::sscanf(expected_mac,"%x:%x:%x:%x:%x:%x",&m[0],&m[1],&m[2],&m[3],&m[4],&m[5])==6);
+	for(unsigned i=0;i<6;++i) expected[i]=static_cast<unsigned char>(m[i]);
+	ssize_t n=recv(fd,request.data(),request.size(),0);
+	if (captured_at) *captured_at = std::chrono::steady_clock::now();
+	assert(n>=static_cast<ssize_t>(eth_arp_len));
+	assert(request[12]==0x08 && request[13]==0x06 && request[21]==1);
+	if (expect_broadcast) {
+		for (int i=0;i<6;++i) assert(request[i]==0xff);
+		for (int i=0;i<6;++i) assert(request[32+i]==0xff);
+	} else {
+		assert(std::memcmp(request.data(),expected,6)==0);
+		assert(std::memcmp(request.data()+32,expected,6)==0);
+	}
 	std::memcpy(response.data(),request.data()+6,6);
 	std::memcpy(response.data()+6,peer_mac,6);
 	response[12]=0x08; response[13]=0x06;
 	auto* arp=response.data()+14;
 	arp[0]=0; arp[1]=1; arp[2]=8; arp[3]=0; arp[4]=6; arp[5]=4; arp[6]=0; arp[7]=2;
 	std::memcpy(arp+8,peer_mac,6);
-	std::memcpy(arp+14,request.data()+38,4); // requested gateway IPv4
-	std::memcpy(arp+18,request.data()+22,6); // request sender hardware
-	std::memcpy(arp+24,request.data()+28,4); // request sender IPv4
+	std::memcpy(arp+14,request.data()+38,4);
+	std::memcpy(arp+18,request.data()+22,6);
+	std::memcpy(arp+24,request.data()+28,4);
 	if (delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
 	sockaddr_ll destination{}; destination.sll_family=AF_PACKET; destination.sll_ifindex=index;
 	destination.sll_halen=6; std::memcpy(destination.sll_addr,response.data(),6);
 	assert(sendto(fd,response.data(),response.size(),0,reinterpret_cast<sockaddr*>(&destination),sizeof(destination))==static_cast<ssize_t>(response.size()));
 	::close(fd);
+}
+
+void compare_busybox_reference(const std::string& device, const std::string& peer,
+		const std::string& peer_mac) {
+	const char* loader = std::getenv("WANGUARD_ARPING_LOADER");
+	const char* library_path = std::getenv("WANGUARD_ARPING_LIBRARY_PATH");
+	const char* busybox = std::getenv("WANGUARD_ARPING_BUSYBOX");
+	if (!loader || !library_path || !busybox) return;
+	std::chrono::steady_clock::time_point first{}, second{};
+	std::atomic<bool> first_ready{false}, second_ready{false};
+	std::thread first_reply(reply_expected, peer.c_str(), peer_mac.c_str(), true, 0, &first, &first_ready);
+	while (!first_ready.load(std::memory_order_acquire)) std::this_thread::yield();
+	pid_t child = fork();
+	assert(child >= 0);
+	if (child == 0) {
+		char* const args[] = { const_cast<char*>(loader), const_cast<char*>("--library-path"),
+			const_cast<char*>(library_path), const_cast<char*>(busybox), const_cast<char*>("arping"),
+			const_cast<char*>("-q"), const_cast<char*>("-c"), const_cast<char*>("2"),
+			const_cast<char*>("-w"), const_cast<char*>("4"), const_cast<char*>("-I"),
+			const_cast<char*>(device.c_str()), const_cast<char*>("-s"),
+			const_cast<char*>("10.250.137.1"), const_cast<char*>("10.250.137.2"), nullptr };
+		execv(loader, args);
+		_exit(127);
+	}
+	first_reply.join();
+	std::thread second_reply(reply_expected, peer.c_str(), peer_mac.c_str(), false, 0, &second, &second_ready);
+	while (!second_ready.load(std::memory_order_acquire)) std::this_thread::yield();
+	int status = 0;
+	assert(waitpid(child, &status, 0) == child);
+	second_reply.join();
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	const auto interval = std::chrono::duration_cast<std::chrono::milliseconds>(second-first).count();
+	assert(interval >= 700 && interval <= 1400);
 }
 
 long long number(const JSON& j,const char* key) { return j[key].to_number(); }
@@ -73,10 +121,10 @@ int main(int argc,char** argv) {
 	const auto wall=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	const char* peer=std::getenv("WANGUARD_ARP_PEER");
 	assert(peer);
-	std::thread responder(reply_once,peer,8);
+	std::thread responder(reply_expected,peer,peer_mac.c_str(),true,8,nullptr,nullptr);
 	keepalive.configure(config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"test",JSON(),now,wall);
 	auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-	while(std::chrono::steady_clock::now()<deadline && number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")==0) {
+	while(std::chrono::steady_clock::now()<deadline && number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")<1) {
 		keepalive.tick(ArpKeepalive::Clock::now(),wall);
 		// Deliberately poll much slower than the reply delay. Kernel receive
 		// timestamps must prevent this user-space poll latency being reported as RTT.
@@ -87,6 +135,15 @@ int main(int argc,char** argv) {
 	const auto measured_rtt=number(keepalive.status(ArpKeepalive::Clock::now()),"last_rtt_ms");
 	assert(measured_rtt>=5 && measured_rtt<40);
 	responder.join();
+	std::thread unicast_responder(reply_expected,peer,peer_mac.c_str(),false,8,nullptr,nullptr);
+	deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+	while(std::chrono::steady_clock::now()<deadline && number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")<2) {
+		keepalive.tick(ArpKeepalive::Clock::now(),wall);
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"requests_sent")>=2);
+	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")==2);
+	unicast_responder.join();
 	std::this_thread::sleep_for(std::chrono::milliseconds(30));
 	JSON records=keepalive.log()["records"];
 	assert(records.type()==JSON::ARRAY && records.size()>=1);
@@ -96,9 +153,19 @@ int main(int argc,char** argv) {
 			records[i].contains("sequence") && records[i].contains("sent_at_ms") && records[i].contains("response_at_ms") &&
 			records[i].contains("rtt_ms") && records[i].contains("reply_mac")) found_unicast=true;
 	assert(found_unicast);
-	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"rtt_sample_count") == 1);
-	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"minimum_rtt_ms") == measured_rtt);
-	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"p95_rtt_ms") == measured_rtt);
+	std::vector<std::int64_t> send_times;
+	std::string first_type;
+	for(size_t i=0;i<records.size();++i) if(records[i]["event"].to_string()=="arp_query") {
+		if(send_times.empty()) first_type=records[i]["query_type"].to_string();
+		send_times.push_back(records[i]["sent_at_ms"].to_number());
+	}
+	assert(send_times.size() >= 2 && first_type == "broadcast");
+	assert(send_times[1] - send_times[0] >= 900 && send_times[1] - send_times[0] <= 1100);
+	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"rtt_sample_count") == 2);
+	const auto rtt_status=keepalive.status(ArpKeepalive::Clock::now());
+	assert(number(rtt_status,"minimum_rtt_ms") <= measured_rtt);
+	assert(number(rtt_status,"maximum_rtt_ms") >= measured_rtt);
+	assert(number(rtt_status,"p95_rtt_ms") == number(rtt_status,"maximum_rtt_ms"));
 
 	// Switching gateways discards the old socket binding and starts a new target.
 	keepalive.configure(config,device,"10.250.137.1","10.250.137.3","",true,false,"test",JSON(),ArpKeepalive::Clock::now(),wall+1);
@@ -118,14 +185,16 @@ int main(int argc,char** argv) {
 	config.automatic_hold_seconds=60;
 	keepalive.configure(config,device,"10.250.137.1","10.250.137.2",peer_mac,true,true,"confirmed_gateway_unreachable",JSON(),ArpKeepalive::Clock::now(),wall+3);
 	assert(keepalive.status(ArpKeepalive::Clock::now())["active"].to_bool());
-	std::thread automatic_responder(reply_once,peer,0);
+	const auto automatic_requests_before=number(keepalive.status(ArpKeepalive::Clock::now()),"requests_sent");
+	const auto automatic_replies_before=number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received");
+	std::thread automatic_responder(reply_expected,peer,peer_mac.c_str(),true,0,nullptr,nullptr);
 	deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-	while(std::chrono::steady_clock::now()<deadline && number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")<2) {
+	while(std::chrono::steady_clock::now()<deadline && number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")<automatic_replies_before+1) {
 		keepalive.tick(ArpKeepalive::Clock::now(),wall+4);
 		std::this_thread::sleep_for(std::chrono::milliseconds(5));
 	}
-	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"requests_sent")>=2);
-	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")>=2);
+	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"requests_sent")>=automatic_requests_before+1);
+	assert(number(keepalive.status(ArpKeepalive::Clock::now()),"responses_received")>=automatic_replies_before+1);
 	automatic_responder.join();
 	keepalive.configure(config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"maintenance_expired",JSON(),ArpKeepalive::Clock::now()+std::chrono::seconds(61),wall+61003);
 	JSON expired=keepalive.status(ArpKeepalive::Clock::now()+std::chrono::seconds(61));
@@ -148,5 +217,14 @@ int main(int argc,char** argv) {
 		saw_query |= off_log[i]["event"].to_string()=="arp_query";
 	}
 	assert(saw_activation && !saw_query);
+	std::string reset_error;
+	assert(off_keepalive.reset_history(reset_error));
+	auto reset_status=off_keepalive.status(ArpKeepalive::Clock::now());
+	assert(reset_status["active"].to_bool());
+	assert(number(reset_status,"requests_sent")==0 && number(reset_status,"responses_received")==0);
+	assert(reset_status["activity_periods"].size()==0);
+	assert(reset_status["current_activity_period"]["activation_reason"].to_string()=="history_reset_while_active");
+	assert(off_keepalive.log()["records"].size()==0);
+	compare_busybox_reference(device, peer, peer_mac);
 	return 0;
 }

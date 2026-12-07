@@ -24,6 +24,8 @@ public:
     JSON status() const;
     JSON history() const;
     JSON arp_log() const;
+    bool start_session(std::string& error);
+    bool reset_history(std::string& error);
     bool reload(std::string& error);
     int interval() const;
     bool pause(const std::string& reason,int duration_seconds,std::string& error);
@@ -44,7 +46,7 @@ private:
         std::string persistent_history_path;
         std::string arp_keepalive_mode = "disabled", arp_keepalive_log_level = "anomalies";
         std::string arp_keepalive_log_path = "/tmp/wanguard-arp.log";
-        int arp_keepalive_interval = 5, arp_keepalive_hold = 1800;
+        int arp_keepalive_interval = 1, arp_keepalive_hold = 1800;
         int arp_keepalive_log_bytes = 262144, arp_keepalive_slow_ms = 250;
     } cfg;
     struct ProbeSnapshot {
@@ -68,6 +70,14 @@ private:
     int pause_duration_seconds = 0;
     CoverageTracker coverage;
     PersistentCoverageTimeline persistent_coverage;
+    PersistentCoverageTimeline session_coverage;
+    std::string session_id;
+    std::int64_t session_started_at_ms = 0;
+    JSON historical_sessions = JSON(std::vector<JSON>{});
+    std::uint64_t session_confirmed_baseline = 0, session_recovered_baseline = 0;
+    std::uint64_t session_downtime_baseline_ms = 0;
+    std::uint64_t session_arp_requests_baseline = 0, session_arp_replies_baseline = 0;
+    std::uint64_t session_arp_timeouts_baseline = 0, session_arp_errors_baseline = 0;
     JSON persistent_state;
     JSON persisted_arp_activity_periods = JSON(std::vector<JSON>{});
     std::chrono::steady_clock::time_point last_persistent_checkpoint{};
