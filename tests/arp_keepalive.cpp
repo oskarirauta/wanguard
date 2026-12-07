@@ -82,7 +82,11 @@ void reply_cycle(const char* device, const char* expected_mac, int count,
 	unsigned char expected[6]{};for(unsigned i=0;i<6;++i)expected[i]=static_cast<unsigned char>(m[i]);
 	for(int n=0;n<count;++n){
 		std::array<unsigned char,2048> request{};std::array<unsigned char,eth_arp_len> response{};sockaddr_ll source{};socklen_t sl=sizeof(source);
-		ssize_t got=recvfrom(fd,request.data(),request.size(),0,reinterpret_cast<sockaddr*>(&source),&sl);assert(got>=static_cast<ssize_t>(eth_arp_len));
+		ssize_t got=0;
+		do {
+			got=recvfrom(fd,request.data(),request.size(),0,reinterpret_cast<sockaddr*>(&source),&sl);
+			assert(got>=static_cast<ssize_t>(eth_arp_len));
+		} while (request[12]!=0x08 || request[13]!=0x06 || request[20]!=0 || request[21]!=1);
 		captured->push_back(std::chrono::steady_clock::now());assert(request[12]==8&&request[13]==6);
 		if(n==0){for(int i=0;i<6;++i)assert(request[i]==0xff&&request[32+i]==0xff);}
 		else {assert(std::memcmp(request.data(),expected,6)==0);assert(std::memcmp(request.data()+32,expected,6)==0);}
@@ -252,6 +256,17 @@ int main(int argc,char** argv) {
 	assert(reset_status["activity_periods"].size()==0);
 	assert(reset_status["current_activity_period"]["activation_reason"].to_string()=="history_reset_while_active");
 	assert(off_keepalive.log()["records"].size()==0);
+	// Invalid numeric values are bounded by the production configuration
+	// boundary, so they cannot create a zero-request or unbounded cycle.
+	ArpKeepalive bounded;
+	ArpKeepaliveConfig bounded_config=config;
+	bounded_config.mode="always"; bounded_config.requests_per_cycle=0;
+	bounded_config.log_path=std::string(log_path)+".bounded";
+	bounded.configure(bounded_config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"test",JSON(),ArpKeepalive::Clock::now(),wall+6);
+	assert(number(bounded.status(ArpKeepalive::Clock::now()),"requests_per_cycle")==1);
+	bounded_config.requests_per_cycle=6;
+	bounded.configure(bounded_config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"test",JSON(),ArpKeepalive::Clock::now(),wall+7);
+	assert(number(bounded.status(ArpKeepalive::Clock::now()),"requests_per_cycle")==5);
 
 	// A multi-request cycle is asynchronous, one request is outstanding at a
 	// time, and only its first request uses broadcast discovery.
@@ -280,6 +295,32 @@ int main(int argc,char** argv) {
 		assert(multi_records[i]["requests_expected"].to_number()==3); ++cycle_queries;
 	}
 	assert(cycle_queries==3);
+
+	// Exercise every supported request count against the real production
+	// packet path. The veth responder verifies one request at a time, the
+	// broadcast discovery packet, then learned-MAC unicast packets.
+	for (int request_count : {2, 4, 5}) {
+		ArpKeepalive cycle;
+		ArpKeepaliveConfig cycle_config=multi_config;
+		cycle_config.requests_per_cycle=request_count;
+		cycle_config.log_path=std::string(log_path)+".cycle-"+std::to_string(request_count);
+		std::vector<std::chrono::steady_clock::time_point> sent_at;
+		std::thread responder(reply_cycle,peer,peer_mac.c_str(),request_count,&sent_at);
+		cycle.configure(cycle_config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"test",JSON(),ArpKeepalive::Clock::now(),wall+20+request_count);
+		deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+		while(std::chrono::steady_clock::now()<deadline && number(cycle.status(ArpKeepalive::Clock::now()),"responses_received")<request_count) {
+			cycle.tick(ArpKeepalive::Clock::now(),wall+20+request_count);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		responder.join();
+		const auto result=cycle.status(ArpKeepalive::Clock::now());
+		assert(sent_at.size()==static_cast<std::size_t>(request_count));
+		assert(number(result,"requests_sent")==request_count);
+		assert(number(result,"responses_received")==request_count);
+		assert(number(result,"cycles_completed")==1 && number(result,"cycles_successful")==1);
+		for (std::size_t i=1;i<sent_at.size();++i)
+			assert(std::chrono::duration_cast<std::chrono::milliseconds>(sent_at[i]-sent_at[i-1]).count()>=90);
+	}
 
 	// Deactivation records an in-flight cycle as interrupted without treating
 	// an unanswered pending request as a timeout.
@@ -313,6 +354,23 @@ int main(int argc,char** argv) {
 	for(size_t i=0;i<reconfigured_records.size();++i)
 		if(reconfigured_records[i]["event"].to_string()=="arp_cycle_interrupted" && reconfigured_records[i]["reason"].to_string()=="requests per cycle changed") saw_config_interrupt=true;
 	assert(saw_config_interrupt);
+	// Resetting history during an in-flight multi-request cycle clears the
+	// pending request and counters without disabling the active keepalive.
+	ArpKeepalive reset_cycle;
+	ArpKeepaliveConfig reset_config=multi_config;
+	reset_config.requests_per_cycle=5;
+	reset_config.log_path=std::string(log_path)+".reset-cycle";
+	reset_cycle.configure(reset_config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,"test",JSON(),ArpKeepalive::Clock::now(),wall+30);
+	reset_cycle.tick(ArpKeepalive::Clock::now(),wall+30);
+	assert(number(reset_cycle.status(ArpKeepalive::Clock::now()),"requests_sent")==1);
+	std::string cycle_reset_error;
+	assert(reset_cycle.reset_history(cycle_reset_error));
+	const auto after_cycle_reset=reset_cycle.status(ArpKeepalive::Clock::now());
+	assert(after_cycle_reset["active"].to_bool());
+	assert(number(after_cycle_reset,"requests_sent")==0 && number(after_cycle_reset,"responses_received")==0);
+	assert(number(after_cycle_reset,"cycles_completed")==0 && number(after_cycle_reset,"cycle_id")==0);
+	reset_cycle.tick(ArpKeepalive::Clock::now(),wall+31);
+	assert(number(reset_cycle.status(ArpKeepalive::Clock::now()),"requests_sent")==1);
 
 	// Anomalies mode retains the complete cycle, including its successful
 	// request, when a later request in that cycle times out.
