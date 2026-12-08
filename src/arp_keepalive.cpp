@@ -19,6 +19,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <unordered_set>
 #include <unistd.h>
 
 namespace {
@@ -997,7 +998,7 @@ JSON ArpKeepalive::status(Clock::time_point now) const {
 
 JSON ArpKeepalive::log() const {
 	std::vector<JSON> records;
-	std::vector<std::string> seen;
+	std::unordered_set<std::string> seen;
 	const std::string backup = config_.log_path + ".1";
 	for (const auto& path : { backup, config_.log_path }) {
 		if (!path_valid(path)) continue;
@@ -1023,7 +1024,7 @@ JSON ArpKeepalive::log() const {
 		while (std::getline(lines, line)) {
 			try {
 				JSON record=JSON::parse(line); auto encoded=record.dump_minified();
-				if(std::find(seen.begin(),seen.end(),encoded)==seen.end()){seen.push_back(encoded);records.push_back(std::move(record));}
+				if(seen.insert(std::move(encoded)).second) records.push_back(std::move(record));
 			} catch (...) {}
 		}
 	}
@@ -1031,7 +1032,7 @@ JSON ArpKeepalive::log() const {
 		std::lock_guard<std::mutex> guard(log_mutex_);
 		for(const auto& record:recent_log_) {
 			auto encoded=record.dump_minified();
-			if(std::find(seen.begin(),seen.end(),encoded)==seen.end()){seen.push_back(encoded);records.push_back(record);}
+			if(seen.insert(std::move(encoded)).second) records.push_back(record);
 		}
 	}
 	JSON result;

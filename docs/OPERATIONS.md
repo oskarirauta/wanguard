@@ -66,7 +66,7 @@ use its ubus `reload` method or restart that process after editing UCI.
 | `arp_keepalive.keepalive.automatic_hold` | Probing hold after a confirmed gateway outage, seconds | `1800` |
 | `arp_keepalive.keepalive.log_level` | `off`, `anomalies`, or `full` | `anomalies` |
 | `arp_keepalive.keepalive.log_path` | ARP log file (only under `/tmp/` or `/var/log/`) | `/tmp/wanguard-arp.log` |
-| `arp_keepalive.keepalive.log_max_bytes` | Maximum ARP log size, bytes | `262144` |
+| `arp_keepalive.keepalive.log_max_bytes` | Maximum ARP log size, bytes | `131072` |
 | `arp_keepalive.keepalive.slow_threshold_ms` | RTT reported as slow, milliseconds | `250` |
 
 On a successful reload, Wanguard applies the new configuration as a unit.

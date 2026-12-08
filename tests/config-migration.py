@@ -81,21 +81,21 @@ def main():
              "wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=disabled\n"
              "wanguard.keepalive.interval=1\nwanguard.keepalive.requests_per_cycle=1\nwanguard.keepalive.automatic_hold=1800\n"
              "wanguard.keepalive.log_level=anomalies\nwanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
-             "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.slow_threshold_ms=250\n")
+             "wanguard.keepalive.log_max_bytes=131072\nwanguard.keepalive.slow_threshold_ms=250\n")
     run_case("wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=always\n"
              "wanguard.keepalive.interval=1\nwanguard.monitor=monitor\n",
              "wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=always\n"
              "wanguard.keepalive.interval=1\nwanguard.keepalive.requests_per_cycle=1\nwanguard.keepalive.automatic_hold=1800\n"
              "wanguard.monitor=monitor\n"
              "wanguard.keepalive.log_level=anomalies\nwanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
-             "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.slow_threshold_ms=250\n")
+             "wanguard.keepalive.log_max_bytes=131072\nwanguard.keepalive.slow_threshold_ms=250\n")
     run_case("wanguard.monitor=monitor\nwanguard.keepalive=arp_keepalive\n"
              "wanguard.keepalive.mode=always\nwanguard.keepalive.interval=5\n",
              "wanguard.monitor=monitor\nwanguard.keepalive=arp_keepalive\n"
              "wanguard.keepalive.mode=always\nwanguard.keepalive.interval=5\nwanguard.keepalive.requests_per_cycle=1\n"
              "wanguard.keepalive.automatic_hold=1800\nwanguard.keepalive.log_level=anomalies\n"
              "wanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
-             "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.slow_threshold_ms=250\n")
+             "wanguard.keepalive.log_max_bytes=131072\nwanguard.keepalive.slow_threshold_ms=250\n")
     run_case("wanguard.main=monitor\nwanguard.main.enabled=1\n"
              "wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=always\n"
              "wanguard.keepalive.interval=1\n",
@@ -103,7 +103,7 @@ def main():
              "wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=always\n"
              "wanguard.keepalive.interval=1\nwanguard.keepalive.requests_per_cycle=1\nwanguard.keepalive.automatic_hold=1800\n"
              "wanguard.keepalive.log_level=anomalies\nwanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
-             "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.slow_threshold_ms=250\n",
+             "wanguard.keepalive.log_max_bytes=131072\nwanguard.keepalive.slow_threshold_ms=250\n",
              raw_config="config monitor 'main'\n option enabled '1'\n"
                          "config arp_keepalive 'main'\n option mode 'always'\n",
              migrated_config="config monitor 'main'\n option enabled '1'\n"
@@ -114,7 +114,14 @@ def main():
              "wanguard.keepalive.requests_per_cycle=4\nwanguard.keepalive.mode=disabled\n"
              "wanguard.keepalive.automatic_hold=1800\nwanguard.keepalive.log_level=anomalies\n"
              "wanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
-             "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.slow_threshold_ms=250\n")
+             "wanguard.keepalive.log_max_bytes=131072\nwanguard.keepalive.slow_threshold_ms=250\n")
+    run_case("wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=always\n"
+             "wanguard.keepalive.log_max_bytes=262144\n",
+             "wanguard.keepalive=arp_keepalive\nwanguard.keepalive.mode=always\n"
+             "wanguard.keepalive.log_max_bytes=262144\nwanguard.keepalive.interval=1\n"
+             "wanguard.keepalive.requests_per_cycle=1\nwanguard.keepalive.automatic_hold=1800\n"
+             "wanguard.keepalive.log_level=anomalies\nwanguard.keepalive.log_path=/tmp/wanguard-arp.log\n"
+             "wanguard.keepalive.slow_threshold_ms=250\n")
     print("config migration: missing/partial sections and r2 duplicate-name repair passed")
 
 

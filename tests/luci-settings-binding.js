@@ -8,7 +8,7 @@ function node(tag, attrs, children) {
   const n = { tag, attrs: attrs || {}, children: [], style: {}, value: '', parentNode: null, firstChild: null,
     appendChild(child) { if (child == null) return child; if (typeof child !== 'object') child={textContent:String(child)}; this.children.push(child); child.parentNode = this; this.firstChild = this.children[0] || null; return child; },
     removeChild(child) { this.children.splice(this.children.indexOf(child), 1); this.firstChild = this.children[0] || null; },
-    querySelector() { return null; }, querySelectorAll() { return []; }, replaceChild(next, old) { this.children[this.children.indexOf(old)] = next; next.parentNode = this; this.firstChild = this.children[0] || null; }
+    setAttribute(key,value) { this.attrs[key]=value; }, querySelector() { return null; }, querySelectorAll() { return []; }, replaceChild(next, old) { this.children[this.children.indexOf(old)] = next; next.parentNode = this; this.firstChild = this.children[0] || null; }
   };
   if (Array.isArray(children)) children.forEach(child => { if (child != null) n.appendChild(child); });
   else if (children != null) n.appendChild(typeof children === 'string' ? { textContent: children } : children);
@@ -17,6 +17,7 @@ function node(tag, attrs, children) {
 String.prototype.format = function(...args) { let i=0; return this.replace(/%[sd]/g, () => String(args[i++])); };
 const translate = value => new String(value);
 const options = [];
+let lastTextarea = null;
 const form = {
   Map: function(config) { this.config=config; this.section=(Type, sectionType) => {
     const section={ tabs: [], tab(name) { this.tabs.push(name); }, taboption(tab,type,option,title) {
@@ -37,14 +38,29 @@ const modules = { view,rpc,form,ui:{tabs:{initTabGroup(){}}},uci:{load(){}},poll
 }};
 const source = fs.readFileSync('luci/htdocs/luci-static/resources/view/network/wanguard.js','utf8');
 const context = { console, Promise, Number, Math, Date, Intl, JSON, Array, Object, String, RegExp, Error,
-  E:node, _:translate, view, rpc, form, ui:modules.ui, uci:modules.uci, poll:modules.poll, wanguardUI:modules['wanguard.ui'], window:fakeWindow, document:{createElement(){return node('textarea')},body:{appendChild(){},removeChild(){}},execCommand(){return true}},
+  E:node, _:translate, view, rpc, form, ui:modules.ui, uci:modules.uci, poll:modules.poll, wanguardUI:modules['wanguard.ui'], window:fakeWindow, document:{createElement(){lastTextarea=node('textarea');lastTextarea.select=function(){};return lastTextarea;},body:{appendChild(){},removeChild(){}},execCommand(){return true}},
   navigator:{}, Blob:function(){}, URL:{}, setTimeout(){}, refreshWanguardView:null };
 const sandbox = vm.createContext(context);
 vm.runInContext("String.prototype.format=function(){let a=arguments,i=0;return this.replace(/%[sd]/g,()=>String(a[i++]));};",sandbox);
 const factory = vm.runInContext(`(function(){${source}\n})`, sandbox);
 const resource = factory();
+function walk(root, predicate, found=[]) {
+  if (!root || typeof root !== 'object') return found;
+  if (predicate(root)) found.push(root);
+  (root.children || []).forEach(child => walk(child,predicate,found));
+  return found;
+}
+function textOf(root) {
+  if (root == null) return '';
+  if (typeof root !== 'object' || root instanceof String) return String(root);
+  return (root.textContent || '') + (root.children || []).map(textOf).join('');
+}
 (async () => {
-  await resource.render([null,null,{events:[]},{records:[]}]);
+  const eventData=[
+    {time:'1796701930',type:'monitor_starting',diagnosis:'starting',detail:'started_at=1796701930; startup_grace_seconds=12'},
+    {time:'1796701935',type:'heartbeat',diagnosis:'healthy',detail:'monitor process healthy; wan_diagnosis=healthy'}
+  ];
+  const rendered=await resource.render([null,null,{events:eventData},{records:[]}]);
   const check = options.find(o => o.tab === 'monitoring' && o.option === 'interval');
   const arp = options.find(o => o.tab === 'arp' && String(o.title) === 'Request interval (seconds)');
   assert(check, 'Monitoring tab must expose Check interval');
@@ -65,5 +81,22 @@ const resource = factory();
   write(options.find(o=>o.tab==='arp'&&o.option==='requests_per_cycle'),'4');
   assert.strictEqual(values.keepalive.requests_per_cycle,'4');
   assert.strictEqual(values.keepalive.interval,'2');
+  const eventsTab=rendered.children.find(tab=>String(tab.attrs['data-tab-title'])==='Events');
+  const eventList=eventsTab.children[0].children[1];
+  const expandable=walk(eventList,n=>n.tag==='details');
+  assert.strictEqual(expandable.length,1,'only the event with retained extra data gets an openable row');
+  assert(textOf(expandable[0]).includes('Startup grace period'),'opening startup event exposes its useful grace-period detail');
+  assert(textOf(expandable[0]).includes('12 s'));
+  assert(!textOf(expandable[0]).includes('1796701930'),'Unix timestamps stay out of expanded human-readable event details');
+  assert.strictEqual(walk(eventList,n=>n.attrs&&n.attrs.class==='wanguard-event-row').length,2);
+  const copyButtons=walk(expandable[0],n=>n.tag==='button');
+  copyButtons.find(b=>textOf(b).includes('Copy event')).attrs.click();
+  assert(lastTextarea.value.includes('Startup grace period: 12 s'));
+  assert(!lastTextarea.value.includes('1796701930'));
+  copyButtons.find(b=>textOf(b).includes('Copy JSON')).attrs.click();
+  const eventJson=JSON.parse(lastTextarea.value);
+  assert.strictEqual(eventJson.detail,eventData[0].detail,'event JSON copy preserves original raw data');
+  assert.strictEqual(eventJson.time,eventData[0].time);
   console.log('LuCI settings binding regression passed: distinct widgets, correct UCI sections, independent writes.');
+  console.log('LuCI event fixture passed: only expandable events show a disclosure; event detail and copies remain useful.');
 })().catch(error => { console.error(error); process.exitCode=1; });

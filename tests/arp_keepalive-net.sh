@@ -13,7 +13,7 @@ peer_if="wgb${suffix}"
 log_path="/tmp/wanguard-arp-test-${suffix}.log"
 cleanup() {
 	ip link del "$host_if" >/dev/null 2>&1 || true
-	rm -f "$log_path" "$log_path.1"
+	rm -f "$log_path" "$log_path.1" "$log_path.rotation" "$log_path.rotation.1"
 	rm -f "$log_path.off" "$log_path.off.1" "$log_path.multi" "$log_path.multi.1" "$log_path.anomalies" "$log_path.anomalies.1" "$log_path.interrupted" "$log_path.interrupted.1" "$log_path.late-reply" "$log_path.late-reply.1" "$log_path.all-timeout" "$log_path.all-timeout.1" "$log_path.reconfigured" "$log_path.reconfigured.1" "$log_path.reset-cycle" "$log_path.reset-cycle.1" "$log_path.bounded" "$log_path.bounded.1"
 	for count in 2 4 5; do rm -f "$log_path.cycle-$count" "$log_path.cycle-$count.1"; done
 }

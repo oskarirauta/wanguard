@@ -13,9 +13,11 @@
 #include <netpacket/packet.h>
 #include <string>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <thread>
+#include <unordered_set>
 #include <atomic>
 #include <unistd.h>
 
@@ -159,6 +161,7 @@ int main(int argc,char** argv) {
 	const std::string device=argv[1], peer_mac=argv[2];
 	ArpKeepalive keepalive;
 	ArpKeepaliveConfig config;
+	assert(config.log_max_bytes == 131072);
 	config.mode="always"; config.interval_seconds=1; config.log_level="full";
 	const char* log_path=std::getenv("WANGUARD_ARP_LOG_PATH");
 	assert(log_path);
@@ -194,6 +197,9 @@ int main(int argc,char** argv) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(30));
 	JSON records=keepalive.log()["records"];
 	assert(records.type()==JSON::ARRAY && records.size()>=1);
+	std::unordered_set<std::string> distinct_records;
+	for(size_t i=0;i<records.size();++i)
+		assert(distinct_records.insert(records[i].dump_minified()).second);
 	bool found_unicast=false;
 	for(size_t i=0;i<records.size();++i)
 		if(records[i]["event"].to_string()=="arp_query" && records[i]["query_type"].to_string()=="unicast" &&
@@ -311,6 +317,33 @@ int main(int argc,char** argv) {
 		assert(multi_records[i]["requests_expected"].to_number()==3); ++cycle_queries;
 	}
 	assert(cycle_queries==3);
+
+	// Bounded disk history rotates the active file into one backup while the
+	// combined size remains within the configured maximum.
+	const std::string rotation_path=std::string(log_path)+".rotation";
+	std::vector<std::chrono::steady_clock::time_point> rotation_sends;
+	std::thread rotation_responder(reply_cycle,peer,peer_mac.c_str(),50,&rotation_sends);
+	{
+		ArpKeepalive rotating;
+		ArpKeepaliveConfig rotation_config=config;
+		rotation_config.mode="always"; rotation_config.log_level="full";
+		rotation_config.requests_per_cycle=5; rotation_config.log_max_bytes=8192;
+		rotation_config.log_path=rotation_path;
+		rotating.configure(rotation_config,device,"10.250.137.1","10.250.137.2",peer_mac,true,false,
+			"rotation test",JSON(),ArpKeepalive::Clock::now(),wall+8);
+		deadline=std::chrono::steady_clock::now()+std::chrono::seconds(25);
+		while(std::chrono::steady_clock::now()<deadline && number(rotating.status(ArpKeepalive::Clock::now()),"responses_received")<50) {
+			rotating.tick(ArpKeepalive::Clock::now(),wall+8);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		assert(number(rotating.status(ArpKeepalive::Clock::now()),"responses_received")==50);
+		rotation_responder.join();
+	}
+	struct stat active_log{}, rotated_log{};
+	assert(stat(rotation_path.c_str(),&active_log)==0 && stat((rotation_path+".1").c_str(),&rotated_log)==0);
+	assert(active_log.st_size>0 && rotated_log.st_size>0);
+	assert(active_log.st_size<=4096 && rotated_log.st_size<=4096);
+	assert(active_log.st_size+rotated_log.st_size<=8192);
 
 	// A late answer arriving after the production 750 ms timeout must not be
 	// counted as a reply to a later request or as a successful response.

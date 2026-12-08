@@ -46,7 +46,7 @@ set_default requests_per_cycle 1
 set_default automatic_hold 1800
 set_default log_level anomalies
 set_default log_path /tmp/wanguard-arp.log
-set_default log_max_bytes 262144
+set_default log_max_bytes 131072
 set_default slow_threshold_ms 250
 
 if [ "$changed" -eq 1 ]; then

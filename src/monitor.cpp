@@ -84,7 +84,7 @@ const std::string& fallback_config() {
 		"\toption automatic_hold '1800'\n"
 		"\toption log_level 'anomalies'\n"
 		"\toption log_path '/tmp/wanguard-arp.log'\n"
-		"\toption log_max_bytes '262144'\n"
+		"\toption log_max_bytes '131072'\n"
 		"\toption slow_threshold_ms '250'\n\n"
 		"config alert 'local'\n"
 		"\toption pcspeaker '0'\n";
@@ -359,7 +359,7 @@ bool Monitor::reload(std::string& error) {
 		candidate.arp_keepalive_log_level=option(p,"arp_keepalive","keepalive","log_level","anomalies");
 		if(candidate.arp_keepalive_log_level!="off" && candidate.arp_keepalive_log_level!="anomalies" && candidate.arp_keepalive_log_level!="full") candidate.arp_keepalive_log_level="anomalies";
 		candidate.arp_keepalive_log_path=option(p,"arp_keepalive","keepalive","log_path","/tmp/wanguard-arp.log");
-		candidate.arp_keepalive_log_bytes=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","log_max_bytes","262144"),262144),8192,1048576);
+		candidate.arp_keepalive_log_bytes=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","log_max_bytes","131072"),131072),8192,1048576);
 		candidate.arp_keepalive_slow_ms=std::clamp<long long>(number(option(p,"arp_keepalive","keepalive","slow_threshold_ms","250"),250),10,10000);
 	} catch(const std::exception& e) {
 		error=e.what();

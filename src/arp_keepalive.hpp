@@ -25,7 +25,7 @@ struct ArpKeepaliveConfig {
 	int automatic_hold_seconds = 1800;
 	std::string log_level = "anomalies";
 	std::string log_path = "/tmp/wanguard-arp.log";
-	int log_max_bytes = 262144;
+	int log_max_bytes = 131072;
 	int slow_threshold_ms = 250;
 };
 
@@ -122,7 +122,7 @@ private:
 	JSON incident_history_ = JSON(std::vector<JSON>{});
 	JSON incident_;
 	bool incident_active_ = false, gateway_recovered_ = false, internet_recovered_ = false;
-	struct LogJob { JSON record; std::string path; int max_bytes = 262144; std::size_t bytes = 0; };
+	struct LogJob { JSON record; std::string path; int max_bytes = 131072; std::size_t bytes = 0; };
 	JSON activity_periods_ = JSON(std::vector<JSON>{});
 	JSON current_activity_period_;
 	std::string last_activation_reason_;
