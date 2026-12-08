@@ -75,6 +75,8 @@ function textOf(root) {
   assert.strictEqual(arp.ucisection, 'keepalive');
   assert.strictEqual(arp.ucioption, 'interval', 'ARP interval maps only to keepalive.interval');
   assert.notStrictEqual(check.option, arp.option, 'main and keepalive fields cannot collide in LuCI widget IDs');
+  const enableMonitoring=options.find(o=>o.tab==='monitoring'&&o.option==='enabled');
+  assert(String(enableMonitoring.description).includes('ARP keepalive operates independently'),'monitoring setting explains that ARP keepalive is independent of monitoring');
   const values={ main:{interval:'10'}, keepalive:{interval:'1',requests_per_cycle:'3'} };
   function read(option, section='main') { return values[option.ucisection || section][option.ucioption || option.option]; }
   function write(option, value, section='main') { values[option.ucisection || section][option.ucioption || option.option]=value; }
@@ -132,6 +134,11 @@ function textOf(root) {
   assert(textOf(unknownNote).includes('Outage count is unavailable'));
   assert(!textOf(unknownNote).includes('No confirmed outages'));
 
+  const unavailableStatusRender=await resource.render([null,null,{events:[]},{records:[]}]);
+  const unavailableStatus=unavailableStatusRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  const unavailableStatusNote=walk(unavailableStatus,n=>n.tag==='p'&&String(n.attrs.class||'').includes('cbi-value-description'))[0];
+  assert(unavailableStatusNote&&textOf(unavailableStatusNote).includes('daemon is unavailable'),'Status uses LuCI native info note when the daemon is unavailable');
+
   const arpRender=await resource.render([null,liveStatus,{events:[]},{records:[{event:'arp_query',time_ms:1796701951000,sequence:7,result:'reply',query_type:'unicast',rtt_ms:4,device:'eth0',source_ipv4:'192.0.2.2',gateway_ipv4:'192.0.2.1'},{event:'deactivated',time_ms:1796701950000,reason:'configuration_mode_changed',previous_mode:'always',new_mode:'automatic',device:'eth0',source_ipv4:'192.0.2.2',gateway_ipv4:'192.0.2.1'}]}]);
   const arpTab=arpRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='ARP log');
   const arpPanel=arpTab.children[0];
@@ -176,6 +183,10 @@ function textOf(root) {
   assert.strictEqual(walk(pausedTab,n=>n.tag==='button'&&textOf(n)==='Resume monitoring').length,1,'paused overview has exactly one resume button');
   assert.strictEqual(walk(pausedTab,n=>n.tag==='button'&&textOf(n)==='Pause monitoring'&&n.disabled).length,0,'operational pause form is hidden while paused');
   assert(walk(pausedTab,n=>n.tag==='button'&&textOf(n)==='Start new session')[0].attrs.style.includes('display:none'),'starting a session is hidden during an active pause');
+  const pausedHistory=walk(pausedTab,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-history-controls'))[0];
+  assert(pausedHistory&&textOf(pausedHistory).includes('Reset all deletes Wanguard history')&&!textOf(pausedHistory).includes('Start new session keeps previous history'),'paused history help describes only the visible Reset action');
+  assert(String(pausedHistory.attrs.class).includes('wanguard-history-controls-paused'),'paused history group does not leave a second separator under the hidden pause form');
+  assert(wanguardUI.styles().includes('.wanguard-history-controls-paused{border-top:0;padding-top:0}'),'paused history group removes its redundant top divider');
   const disabledStatus=Object.assign({},liveStatus,{monitor_enabled:false,paused:false});
   const disabledRender=await resource.render([null,disabledStatus,{events:[]},{records:[]}]);
   const disabledTab=disabledRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
@@ -192,21 +203,60 @@ function textOf(root) {
   const restoredRender=await resource.render([null,liveStatus,{events:eventData},{records:[]}]);
   assert(walk(restoredRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Events'),n=>n.tag==='button').length,'normal Events controls return when the daemon is available again');
 
-  const scopedStatus=Object.assign({},liveStatus,{status_at_ms:1796702500000,
+  const comparisonFor=(passive,active)=>({
+    passive:{tracked_seconds:passive,measured_seconds:passive,confirmed_downtime_seconds:0,measurement_coverage_percent:passive?100:0,availability_percent:passive?100:0,retained_outage_starts:passive?1:0},
+    active:{tracked_seconds:active,measured_seconds:active,confirmed_downtime_seconds:0,measurement_coverage_percent:active?100:0,availability_percent:active?100:0,retained_outage_starts:active?2:0}
+  });
+  const statsFor=(passive,active)=>({actual_tracking_seconds:passive+active,known_state_seconds:passive+active,measurement_coverage_percent:100,connectivity_availability_percent:100,confirmed_outages:0,confirmed_downtime_seconds:0,window_fully_available:true,arp_activity_comparison:comparisonFor(passive,active)});
+  const scopedStatus=Object.assign({},liveStatus,{status_at_ms:1796702500000,last_check_at:1796702500,
+    monitoring_session:{started_at_ms:1796701958000,elapsed_seconds:542},
     arp_keepalive:Object.assign({},liveStatus.arp_keepalive,{configured_mode:'always',active:true,activation_reason:'always',activity_periods:[{started_at_ms:1796701900000,ended_at_ms:1796701950000,mode:'automatic'}]}),
-    arp_activity_comparison:{passive:{tracked_seconds:473,measured_seconds:473,confirmed_downtime_seconds:0,measurement_coverage_percent:100,availability_percent:100,retained_outage_starts:0},active:{tracked_seconds:1011,measured_seconds:1011,confirmed_downtime_seconds:0,measurement_coverage_percent:100,availability_percent:100,retained_outage_starts:0}},
-    statistics_windows:Object.assign({},liveStatus.statistics_windows,{'24h':Object.assign({},liveStatus.statistics_windows['24h'],{arp_activity_comparison:{passive:{tracked_seconds:0,measured_seconds:0,confirmed_downtime_seconds:0,retained_outage_starts:0},active:{tracked_seconds:542,measured_seconds:542,confirmed_downtime_seconds:0,measurement_coverage_percent:100,availability_percent:100,retained_outage_starts:0}}})})});
+    arp_activity_comparison:comparisonFor(473,1011),
+    statistics_windows:{'1h':statsFor(473,1011),'12h':statsFor(473,1011),'24h':statsFor(473,1011),'7d':statsFor(473,1011),all:statsFor(473,1011),session:statsFor(0,542)}});
   const scopedRender=await resource.render([null,scopedStatus,{events:[]},{records:[]}]);
   const periodSelect=walk(scopedRender,n=>n.tag==='select'&&n.attrs.id==='wanguard-summary-period')[0];
-  periodSelect.attrs.change({target:{value:'24h'}});
+  periodSelect.attrs.change({target:{value:'session'}});
   const selectedRender=await resource.render([null,scopedStatus,{events:[]},{records:[]}]);
   const scopedAnalysis=selectedRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
   const activityTable=walk(scopedAnalysis,n=>n.tag==='table').find(table=>textOf(table).includes('ARP active'));
-  assert(activityTable&&textOf(activityTable).includes('9 min 2 s')&&!textOf(activityTable).includes('7 min 53 s'),'selected-period ARP comparison uses the selected snapshot, not daemon-wide history: '+textOf(scopedAnalysis));
+  assert(activityTable&&textOf(activityTable).includes('9 min 2 s')&&!textOf(activityTable).includes('7 min 53 s'),'Current session ARP comparison excludes older daemon history: '+textOf(scopedAnalysis));
   const operatorButton=walk(scopedAnalysis,n=>n.tag==='button'&&textOf(n)==='Copy operator report')[0];
   operatorButton.attrs.click();
   assert(lastTextarea.value.includes('ARP active: tracked 9 min 2 s'),'operator report uses selected-period ARP context');
   assert(lastTextarea.value.includes('Mode: Always')&&lastTextarea.value.includes('Reason: Always mode is enabled'),'operator report uses human-readable ARP mode and reason labels');
+  const arpAnalysisHeading=walk(scopedAnalysis,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-arp-analysis-heading'))[0];
+  assert(arpAnalysisHeading,'ARP analysis state uses the dedicated aligned heading row');
+  assert(wanguardUI.styles().includes('.wanguard-arp-analysis-heading{max-width:760px}'),'ARP analysis heading shares the overview content width');
+  const arpContextNote=walk(scopedAnalysis,n=>n.tag==='p'&&textOf(n).includes('Outage starts are counted'))[0];
+  assert(arpContextNote&&!textOf(arpContextNote).trim().startsWith('*'),'ARP context footnote has no redundant leading asterisk');
+
+  const selectedWindowValues={
+    '1h':{passive:473,active:1011},'12h':{passive:473,active:1011},
+    '24h':{passive:473,active:1011},'7d':{passive:473,active:1011},
+    all:{passive:473,active:1011},session:{passive:0,active:542}
+  };
+  for (const key of Object.keys(selectedWindowValues)) {
+    const base=await resource.render([null,scopedStatus,{events:[]},{records:[]}]);
+    const selector=walk(base,n=>n.tag==='select'&&n.attrs.id==='wanguard-summary-period')[0];
+    selector.attrs.change({target:{value:key}});
+    const selectedView=await resource.render([null,scopedStatus,{events:[]},{records:[]}]);
+    const selectedStatus=selectedView.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+    const selectedTable=walk(selectedStatus,n=>n.tag==='table').find(table=>textOf(table).includes('ARP active'));
+    const expected=selectedWindowValues[key];
+    assert(selectedTable,'window '+key+' renders keepalive comparison');
+    const rows=walk(selectedTable,n=>n.tag==='tr').slice(1);
+    const passiveRow=rows.find(row=>textOf(row.children[0])==='ARP passive');
+    const activeRow=rows.find(row=>textOf(row.children[0])==='ARP active');
+    assert.strictEqual(textOf(passiveRow.children[1]),expected.passive?'7 min 53 s':'Unknown','window '+key+' clips older passive history');
+    assert.strictEqual(textOf(activeRow.children[1]),key==='session'?'9 min 2 s':'16 min 51 s','window '+key+' scopes active measured time');
+    assert.strictEqual(textOf(activeRow.children[3]),'0 s','window '+key+' keeps outage time within its selected data');
+    assert.strictEqual(textOf(activeRow.children[4]),'100%','window '+key+' keeps availability within its selected data');
+    assert.strictEqual(textOf(activeRow.children[5]),'100%','window '+key+' keeps coverage within its selected data');
+    const report=walk(selectedStatus,n=>n.tag==='button'&&textOf(n)==='Copy operator report')[0];
+    report.attrs.click();
+    if(key==='session') assert(lastTextarea.value.includes('ARP passive: tracked no known time; measured unknown')&&lastTextarea.value.includes('ARP active: tracked 9 min 2 s; measured 9 min 2 s'),'session operator report excludes older passive history');
+    else assert(lastTextarea.value.includes('ARP passive: tracked 7 min 53 s; measured 7 min 53 s')&&lastTextarea.value.includes('ARP active: tracked 16 min 51 s; measured 16 min 51 s'),'window '+key+' operator report follows its selected comparison');
+  }
 
   const sessionEvent={time:'1796702520',type:'monitoring_session_started',detail:'session_id=1796702520000-22408-4; started_at_ms=1796702520000'};
   const sessionEventRender=await resource.render([null,liveStatus,{events:[sessionEvent]},{records:[]}]);

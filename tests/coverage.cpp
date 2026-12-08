@@ -86,6 +86,39 @@ int main() {
 	assert(std::abs(session_arp.tracked_seconds_for_arp(true,session_end,session_window)-542.0)<0.01);
 	assert(std::abs(session_arp.measured_seconds_for_arp(true,session_end,session_window)-542.0)<0.01);
 	assert(std::abs(session_arp.tracked_seconds_for_arp(false,session_end)-500.0)<0.01);
+
+	// Multiple retained monitoring sessions share the persistent ARP timeline.
+	// Window snapshots must clip every state metric to the same lower bound.
+	PersistentCoverageTimeline windowed_arp;
+	windowed_arp.begin(CoverageState::available,wall0);
+	windowed_arp.set_arp_context(false,"automatic",wall0);
+	windowed_arp.set_arp_context(true,"automatic",wall0+60000);
+	windowed_arp.transition(CoverageState::confirmed_downtime,wall0+70000);
+	windowed_arp.transition(CoverageState::available,wall0+80000);
+	const auto windowed_now=wall0+100000;
+	const auto current_session_start=wall0+90000;
+	const auto current_session_window=windowed_now-current_session_start;
+	assert(std::abs(windowed_arp.tracked_seconds_for_arp(false,windowed_now)-60.0)<0.01);
+	assert(std::abs(windowed_arp.measured_seconds_for_arp(false,windowed_now)-60.0)<0.01);
+	assert(std::abs(windowed_arp.tracked_seconds_for_arp(true,windowed_now)-40.0)<0.01);
+	assert(std::abs(windowed_arp.measured_seconds_for_arp(true,windowed_now)-40.0)<0.01);
+	assert(std::abs(windowed_arp.downtime_seconds_for_arp(true,windowed_now)-10.0)<0.01);
+	assert(std::abs(windowed_arp.tracked_seconds_for_arp(false,windowed_now,current_session_window))<0.01);
+	assert(std::abs(windowed_arp.measured_seconds_for_arp(false,windowed_now,current_session_window))<0.01);
+	const double current_active_tracked=windowed_arp.tracked_seconds_for_arp(true,windowed_now,current_session_window);
+	const double current_active_measured=windowed_arp.measured_seconds_for_arp(true,windowed_now,current_session_window);
+	const double current_active_downtime=windowed_arp.downtime_seconds_for_arp(true,windowed_now,current_session_window);
+	assert(std::abs(current_active_tracked-10.0)<0.01);
+	assert(std::abs(current_active_measured-10.0)<0.01);
+	assert(std::abs(current_active_downtime)<0.01);
+	assert(std::abs(100.0*current_active_measured/current_active_tracked-100.0)<0.01);
+	const auto last_30_seconds=windowed_arp.tracked_seconds_for_arp(true,windowed_now,30000);
+	const auto last_30_downtime=windowed_arp.downtime_seconds_for_arp(true,windowed_now,30000);
+	assert(std::abs(last_30_seconds-30.0)<0.01);
+	assert(std::abs(last_30_downtime-10.0)<0.01);
+	assert(std::abs(100.0*(last_30_seconds-last_30_downtime)/last_30_seconds-200.0/3.0)<0.01);
+	assert(std::abs(windowed_arp.elapsed_seconds(windowed_now)-100.0)<0.01);
+	assert(std::abs(windowed_arp.elapsed_seconds(windowed_now,current_session_window)-10.0)<0.01);
 	PersistentCoverageTimeline unclassified_arp;
 	unclassified_arp.begin(CoverageState::available,wall0);
 	unclassified_arp.set_arp_context(false,"automatic",wall0+25000);

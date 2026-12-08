@@ -18,6 +18,15 @@ int main() {
 	assert(summarize_periodicity(current_session,true,false).event_count==0);
 	assert(summarize_periodicity(current_session).interval_count==1);
 	assert(periodicity_samples_in_window(session_history,0,600000).size()==6);
+	std::deque<PeriodicitySample> historical_sessions={
+		s(10000,1,false), s(65000,2,true), s(75000,2,true), s(95000,3,true)
+	};
+	auto selected_session=periodicity_samples_in_window(historical_sessions,90000,100000);
+	assert(selected_session.size()==1 && selected_session.front().started_at_ms==95000);
+	assert(periodicity_samples_in_window(historical_sessions,0,100000).size()==4);
+	assert(periodicity_samples_in_window(historical_sessions,70000,100000).size()==2);
+	assert(periodicity_samples_in_window(historical_sessions,70000,100000).front().started_at_ms==75000);
+	assert(summarize_periodicity(selected_session).event_count==1);
 	// Prior confirmed diagnostic sequence: six intervals, one short outlier.
 	{
 		std::deque<PeriodicitySample> events;

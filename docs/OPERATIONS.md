@@ -8,6 +8,10 @@ project to `1.0.0` unless the project owner explicitly approves that release.
 Release archives must identify an exact source revision and exclude local
 build outputs.
 
+The approved interface and monitoring structure are entering long-term beta
+monitoring. Prefer fixes for reproducible field issues over structural
+redesign; this does not declare production readiness.
+
 Wanguard is an OpenWrt WAN monitor. It gathers evidence from netifd, Linux
 network interfaces, rtnetlink, native ICMP, and native UDP DNS probes. The
 daemon owns the monitoring state; LuCI displays that state and edits UCI
