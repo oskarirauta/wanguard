@@ -32,10 +32,11 @@ const form = {
 const view = { extend: value => value };
 const rpc = { declare: () => () => Promise.resolve({ok:true}) };
 const fakeWindow = { scrollY:0, scrollX:0, requestAnimationFrame(){}, confirm(){return true;} };
-const modules = { view,rpc,form,ui:{tabs:{initTabGroup(){}}},uci:{load(){}},poll:{add(){}},'wanguard.ui':{
-  styles(){return ''}, stateBadge(label){return node('span',{},label)}, requestCount(value){return `${value} requests`;},
-  kpi(){return node('div')}, groupArpCycles(){return []}, availabilityTableRows(){return node('table')}, diagnosticGroups(){return node('div')}
-}};
+const uiSource=fs.readFileSync('luci/htdocs/luci-static/resources/wanguard/ui.js','utf8');
+const uiBaseclass={extend:function(properties){function Resource(){} Resource.prototype=properties; return Resource;}};
+const UiResource=new Function('E','_','baseclass','require',uiSource)(node,translate,uiBaseclass,function(){});
+const wanguardUI=new UiResource();
+const modules = { view,rpc,form,ui:{tabs:{initTabGroup(){}}},uci:{load(){}},poll:{add(){}},'wanguard.ui':wanguardUI };
 const source = fs.readFileSync('luci/htdocs/luci-static/resources/view/network/wanguard.js','utf8');
 const context = { console, Promise, Number, Math, Date, Intl, JSON, Array, Object, String, RegExp, Error,
   E:node, _:translate, view, rpc, form, ui:modules.ui, uci:modules.uci, poll:modules.poll, wanguardUI:modules['wanguard.ui'], window:fakeWindow, document:{createElement(){lastTextarea=node('textarea');lastTextarea.select=function(){};return lastTextarea;},body:{appendChild(){},removeChild(){}},execCommand(){return true}},
@@ -58,7 +59,8 @@ function textOf(root) {
 (async () => {
   const eventData=[
     {time:'1796701930',type:'monitor_starting',diagnosis:'starting',detail:'started_at=1796701930; startup_grace_seconds=12'},
-    {time:'1796701935',type:'heartbeat',diagnosis:'healthy',detail:'monitor process healthy; wan_diagnosis=healthy'}
+    {time:'1796701935',type:'heartbeat',diagnosis:'healthy',detail:'monitor process healthy; wan_diagnosis=healthy'},
+    {time:'1796701940',type:'diagnostic_outage_started',diagnosis:'gateway_unreachable',detail:'confidence=confirmed; duration_seconds=30'}
   ];
   const rendered=await resource.render([null,null,{events:eventData},{records:[]}]);
   const check = options.find(o => o.tab === 'monitoring' && o.option === 'interval');
@@ -84,19 +86,65 @@ function textOf(root) {
   const eventsTab=rendered.children.find(tab=>String(tab.attrs['data-tab-title'])==='Events');
   const eventList=eventsTab.children[0].children[1];
   const expandable=walk(eventList,n=>n.tag==='details');
-  assert.strictEqual(expandable.length,1,'only the event with retained extra data gets an openable row');
-  assert(textOf(expandable[0]).includes('Startup grace period'),'opening startup event exposes its useful grace-period detail');
-  assert(textOf(expandable[0]).includes('12 s'));
-  assert(!textOf(expandable[0]).includes('1796701930'),'Unix timestamps stay out of expanded human-readable event details');
-  assert.strictEqual(walk(eventList,n=>n.attrs&&n.attrs.class==='wanguard-event-row').length,2);
+  assert.strictEqual(expandable.length,1,'only the diagnostic outage with useful details gets an openable row');
+  assert(wanguardUI.styles().includes('.wanguard-ui .wanguard-event-line{display:grid'), 'production stylesheet defines the event row layout');
+  assert(wanguardUI.styles().includes('.wanguard-ui .wanguard-local-alert-heading hr{display:block;width:100%'), 'production stylesheet makes the settings separator span its layout');
+  assert(String(wanguardUI.monitorCapsule('Running','running').attrs.class).includes('wanguard-monitor-good'));
+  assert(String(wanguardUI.monitorCapsule('Paused','paused').attrs.class).includes('wanguard-monitor-warning'));
+  assert(String(wanguardUI.monitorCapsule('Disabled','disabled').attrs.class).includes('wanguard-monitor-neutral'));
+  assert(textOf(eventList).includes('Startup grace period: 12 s'),'simple monitoring-start event includes its grace period inline');
+  assert(!expandable.some(n=>textOf(n).includes('Monitoring started')), 'simple startup events have no disclosure arrow/details');
+  assert(!textOf(eventList).includes('1796701930'),'Unix timestamps stay out of human-readable event text');
+  assert(String(eventsTab.children[0].attrs.class).includes('wanguard-ui'),'Events tab provides the scope required by production Wanguard CSS');
+  const settingsTab=rendered.children.find(tab=>String(tab.attrs['data-tab-title'])==='Settings');
+  assert(String(settingsTab.attrs.class).includes('wanguard-ui'),'Settings tab provides the scope required by the Local alert separator styles');
+  assert.strictEqual(walk(eventList,n=>n.attrs&&n.attrs.class==='wanguard-event-disclosure-icon').length,1,'only events with useful details receive a disclosure arrow');
+  assert(textOf(expandable[0]).includes('Confirmed'),'expanded diagnostic event exposes useful human-readable evidence');
+  assert.strictEqual(walk(eventList,n=>n.attrs&&n.attrs.class==='wanguard-event-row').length,3);
   const copyButtons=walk(expandable[0],n=>n.tag==='button');
   copyButtons.find(b=>textOf(b).includes('Copy event')).attrs.click();
-  assert(lastTextarea.value.includes('Startup grace period: 12 s'));
-  assert(!lastTextarea.value.includes('1796701930'));
+  assert(lastTextarea.value.includes('Confidence: confirmed'));
+  assert(!lastTextarea.value.includes('1796701940'));
   copyButtons.find(b=>textOf(b).includes('Copy JSON')).attrs.click();
   const eventJson=JSON.parse(lastTextarea.value);
-  assert.strictEqual(eventJson.detail,eventData[0].detail,'event JSON copy preserves original raw data');
-  assert.strictEqual(eventJson.time,eventData[0].time);
+  assert.strictEqual(eventJson.detail,eventData[2].detail,'event JSON copy preserves original raw data');
+  assert.strictEqual(eventJson.time,eventData[2].time);
+  const partialStatus={state:'healthy',monitor_enabled:true,last_check_available:true,last_check_at:1796701940,statistics_windows:{'24h':{actual_tracking_seconds:1439,known_state_seconds:1400,measurement_coverage_percent:97.3,connectivity_availability_percent:100,confirmed_outages:0,confirmed_downtime_seconds:0,window_fully_available:false}},diagnostic_outages:{},coverage:{},periodicity:{},arp_keepalive:{}};
+  const partialRender=await resource.render([null,partialStatus,{events:[]},{records:[]}]);
+  const partialStatusTab=partialRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  const note=walk(partialStatusTab,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-period-note'))[0];
+  assert(note,'status renders one combined period information element');
+  assert.strictEqual(note.children.filter(Boolean).length,2,'no-outage summary and partial-history text share one native info element');
+  assert(textOf(note).includes('23 min 59 s')&&textOf(note).includes('24-hour period'));
+  assert(!textOf(note).includes('ⓘ'),'the LuCI theme supplies the sole info icon');
+  partialStatus.statistics_windows['24h'].window_fully_available=true;
+  const fullRender=await resource.render([null,partialStatus,{events:[]},{records:[]}]);
+  const fullTab=fullRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  const fullNote=walk(fullTab,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-period-note'))[0];
+  assert.strictEqual(fullNote.children.filter(Boolean).length,1,'complete periods omit the partial-history line');
+  assert(!textOf(fullNote).includes('selected 24-hour period'));
+  partialStatus.statistics_windows['24h'].confirmed_outages=null;
+  const unknownOutageRender=await resource.render([null,partialStatus,{events:[]},{records:[]}]);
+  const unknownTab=unknownOutageRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  const unknownNote=walk(unknownTab,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-period-note'))[0];
+  assert(textOf(unknownNote).includes('Outage count is unavailable'));
+  assert(!textOf(unknownNote).includes('No confirmed outages'));
+
+  const arpRender=await resource.render([null,null,{events:[]},{records:[{event:'arp_query',time_ms:1796701951000,sequence:7,result:'reply',query_type:'unicast',rtt_ms:4,device:'eth0',source_ipv4:'192.0.2.2',gateway_ipv4:'192.0.2.1'},{event:'deactivated',time_ms:1796701950000,reason:'configuration_mode_changed',previous_mode:'always',new_mode:'automatic',device:'eth0',source_ipv4:'192.0.2.2',gateway_ipv4:'192.0.2.1'}]}]);
+  const arpTab=arpRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='ARP log');
+  const arpPanel=arpTab.children[0];
+  const toggle=walk(arpPanel,n=>n.tag==='button'&&String(n.attrs.class||'').includes('wanguard-row-toggle'))[0];
+  assert(toggle,'lifecycle records with useful mode transition details remain expandable');
+  toggle.attrs.click();
+  assert(textOf(arpPanel).includes('Configuration changed'),'historical reason is human-readable');
+  assert(textOf(arpPanel).includes('Previous mode')&&textOf(arpPanel).includes('Always'),'historical mode is formatted consistently');
+  assert(textOf(arpPanel).includes('New mode')&&textOf(arpPanel).includes('Automatic'));
+  const arpJsonButton=walk(arpPanel,n=>n.tag==='button'&&textOf(n).includes('Copy JSON')).slice(-1)[0];
+  arpJsonButton.attrs.click();
+  assert.strictEqual(JSON.parse(lastTextarea.value).reason,'configuration_mode_changed','ARP JSON retains original technical codes');
+  const queryToggle=walk(arpPanel,n=>n.tag==='button'&&String(n.attrs.class||'').includes('wanguard-row-toggle')&&textOf(n).includes('ARP request'))[0];
+  queryToggle.attrs.click();
+  assert(textOf(arpPanel).includes('Reply')&&textOf(arpPanel).includes('Unicast'),'historical query results and query type use human-readable labels: '+textOf(arpPanel));
   console.log('LuCI settings binding regression passed: distinct widgets, correct UCI sections, independent writes.');
   console.log('LuCI event fixture passed: only expandable events show a disclosure; event detail and copies remain useful.');
 })().catch(error => { console.error(error); process.exitCode=1; });
