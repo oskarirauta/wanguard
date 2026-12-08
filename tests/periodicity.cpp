@@ -8,6 +8,16 @@ static PeriodicitySample s(std::int64_t t, std::uint64_t epoch=1, bool active=fa
 }
 
 int main() {
+	std::deque<PeriodicitySample> session_history={
+		s(100000,1,true), s(200000,1,true), s(300000,1,true), s(400000,1,true),
+		s(500000,2,true), s(600000,2,true)
+	};
+	auto current_session=periodicity_samples_in_window(session_history,500000,600000);
+	assert(current_session.size()==2);
+	assert(summarize_periodicity(current_session,true,true).event_count==2);
+	assert(summarize_periodicity(current_session,true,false).event_count==0);
+	assert(summarize_periodicity(current_session).interval_count==1);
+	assert(periodicity_samples_in_window(session_history,0,600000).size()==6);
 	// Prior confirmed diagnostic sequence: six intervals, one short outlier.
 	{
 		std::deque<PeriodicitySample> events;

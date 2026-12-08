@@ -281,7 +281,7 @@ Monitor::Monitor(std::chrono::steady_clock::time_point process_started,std::time
 		if (persistent_state["session_coverage_segments"].type() == JSON::ARRAY)
 			session_coverage.restore(persistent_state["session_coverage_segments"], persistent_state["session_coverage_totals_seconds"],
 				persistent_state["checkpoint_wall_ms"].to_number(), wall_now_ms,
-				persistent_state["session_coverage_truncated"].to_bool());
+				persistent_state["session_coverage_truncated"].to_bool(), persistent_state["schema_version"].to_number() >= 2);
 		if (persistent_state["monitoring_sessions"].type() == JSON::ARRAY)
 			historical_sessions = persistent_state["monitoring_sessions"];
 	}
@@ -299,7 +299,8 @@ Monitor::Monitor(std::chrono::steady_clock::time_point process_started,std::time
 	}
 	if(persistent_state.type()==JSON::OBJECT) {
 		persistent_coverage.restore(persistent_state["coverage_segments"],persistent_state["coverage_totals_seconds"],
-			persistent_state["checkpoint_wall_ms"].to_number(),wall_now_ms,persistent_state["coverage_truncated"].to_bool());
+			persistent_state["checkpoint_wall_ms"].to_number(),wall_now_ms,persistent_state["coverage_truncated"].to_bool(),
+			persistent_state["schema_version"].to_number() >= 2);
 		persistent_coverage.transition(initial_coverage,wall_now_ms);
 	} else persistent_coverage.begin(initial_coverage,wall_now_ms);
 	if (!persistent_state.contains("session_coverage_segments"))
@@ -611,7 +612,7 @@ void Monitor::checkpoint_persistent_state(bool force) {
 		steady_now-last_persistent_checkpoint<std::chrono::seconds(60)) return;
 	const auto wall_ms=std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::system_clock::now().time_since_epoch()).count();
-	JSON state; state["schema_version"]=1; state["checkpoint_wall_ms"]=wall_ms;
+	JSON state; state["schema_version"]=2; state["checkpoint_wall_ms"]=wall_ms;
 	state["coverage_segments"]=persistent_coverage.snapshot(wall_ms);
 	state["coverage_totals_seconds"]=persistent_coverage.totals(wall_ms);
 	state["coverage_truncated"]=persistent_coverage.truncated();
@@ -1086,6 +1087,7 @@ JSON Monitor::status() const {
     JSON j; j["state"]=diagnosis; j["reason"]=diagnosis_reason; j["outage"]=outage; j["checks"]=checks;
     auto now=std::chrono::steady_clock::now();
 	const auto status_wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	j["status_at_ms"] = status_wall_ms;
 	long long last_check_age=last_check_available?std::max<long long>(0,std::chrono::duration_cast<std::chrono::seconds>(now-last_check_monotime).count()):-1;
 	const bool check_data_stale=paused || !cfg.enabled || !last_check_available || diagnosis=="starting" || last_check_age>cfg.interval;
 	j["confidence"]=(paused || !cfg.enabled)?"inconclusive":diagnosis_confidence;
@@ -1174,21 +1176,29 @@ JSON Monitor::status() const {
 	coverage_json["history_truncated"]=persistent_coverage.truncated();
 	coverage_json["scope"]=cfg.persistent_history_path.empty()?"current_daemon_session":"persistent_history_including_unknown_offline_gaps";
 	j["coverage"]=coverage_json;
-	JSON arp_comparison;
-	for(const auto& item:std::vector<std::pair<std::string,bool>>{{"passive",false},{"active",true}}) {
-		const double tracked_context=persistent_coverage.tracked_seconds_for_arp(item.second,wall_now_ms);
-		const double measured_context=persistent_coverage.measured_seconds_for_arp(item.second,wall_now_ms);
-		const double downtime_context=persistent_coverage.downtime_seconds_for_arp(item.second,wall_now_ms);
-		std::uint64_t outage_starts=0;
-		for(const auto& sample:periodicity_samples) if(sample.arp_active==item.second) ++outage_starts;
-		JSON value; value["tracked_seconds"]=tracked_context; value["measured_seconds"]=measured_context;
-		value["confirmed_downtime_seconds"]=downtime_context;
-		value["measurement_coverage_percent"]=tracked_context>0?100.0*measured_context/tracked_context:0.0;
-		value["availability_percent"]=measured_context>0?100.0*(measured_context-downtime_context)/measured_context:0.0;
-		value["retained_outage_starts"]=static_cast<unsigned long long>(outage_starts);
-		value["outage_count_scope"]="bounded retained diagnostic outage start samples";
-		arp_comparison[item.first]=value;
-	}
+	auto make_arp_comparison = [&](std::int64_t window_ms, std::int64_t cutoff_ms) {
+		JSON comparison;
+		const auto period_samples = periodicity_samples_in_window(periodicity_samples, cutoff_ms, wall_now_ms);
+		for(const auto& item:std::vector<std::pair<std::string,bool>>{{"passive",false},{"active",true}}) {
+			const double tracked_context=persistent_coverage.tracked_seconds_for_arp(item.second,wall_now_ms,window_ms);
+			const double measured_context=persistent_coverage.measured_seconds_for_arp(item.second,wall_now_ms,window_ms);
+			const double downtime_context=persistent_coverage.downtime_seconds_for_arp(item.second,wall_now_ms,window_ms);
+			std::uint64_t outage_starts=0;
+			for(const auto& sample:period_samples) if(sample.arp_active==item.second) ++outage_starts;
+			JSON value; value["tracked_seconds"]=tracked_context; value["measured_seconds"]=measured_context;
+			value["confirmed_downtime_seconds"]=downtime_context;
+			value["measurement_coverage_percent"]=tracked_context>0?100.0*measured_context/tracked_context:0.0;
+			value["availability_percent"]=measured_context>0?100.0*(measured_context-downtime_context)/measured_context:0.0;
+			value["retained_outage_starts"]=static_cast<unsigned long long>(outage_starts);
+			value["outage_count_scope"]="bounded retained diagnostic outage start samples in this period";
+			comparison[item.first]=value;
+		}
+		const double tracked_total=persistent_coverage.elapsed_seconds(wall_now_ms,window_ms);
+		const double classified_total=comparison["passive"]["tracked_seconds"].to_number()+comparison["active"]["tracked_seconds"].to_number();
+		comparison["unclassified_seconds"]=std::max(0.0,tracked_total-classified_total);
+		return comparison;
+	};
+	JSON arp_comparison=make_arp_comparison(0,0);
 	j["arp_activity_comparison"]=arp_comparison;
 	j["diagnostic_outages"]=outage_summary;
 	JSON windows;
@@ -1215,6 +1225,7 @@ JSON Monitor::status() const {
 		std::uint64_t outage_count=0,recovered_count=0;
 		double completed_seconds=0,shortest=0,longest=0;
 		const auto cutoff_ms=requested_seconds?wall_now_ms-requested_ms:0;
+		window["arp_activity_comparison"] = make_arp_comparison(requested_ms, cutoff_ms);
 		bool details_truncated=outage_statistics.confirmed_total()>outage_records.size();
 		for(const auto& record:outage_records) {
 			if(cutoff_ms && record.started_at_ms<cutoff_ms) continue;
@@ -1268,6 +1279,8 @@ JSON Monitor::status() const {
 	session_window["confirmed_outages"] = std::max<std::uint64_t>(session_outages, outage_statistics.active() ? 1 : 0);
 	session_window["recovered_outages"] = session_recovered;
 	session_window["active_outage"] = outage_statistics.currently_confirmed_down();
+	const auto session_window_ms=std::max<std::int64_t>(0,wall_now_ms-session_started_at_ms);
+	session_window["arp_activity_comparison"] = make_arp_comparison(session_window_ms, session_started_at_ms);
 	windows["session"] = session_window;
 	j["statistics_windows"]=windows;
 	JSON persistence;
@@ -1311,13 +1324,26 @@ JSON Monitor::status() const {
 		return value;
 	};
 	JSON period = make_periodicity(periodicity_samples, false, false);
-	std::deque<PeriodicitySample> session_samples;
-	for (const auto& sample : periodicity_samples) if (sample.started_at_ms >= session_started_at_ms) session_samples.push_back(sample);
+	JSON periodicity_windows;
+	for(const auto& [name,requested_seconds]:window_specs) {
+		const auto cutoff_ms=requested_seconds?wall_now_ms-requested_seconds*1000:0;
+		const auto samples=periodicity_samples_in_window(periodicity_samples, cutoff_ms, wall_now_ms);
+		JSON value=make_periodicity(samples,false,false);
+		value["arp_passive"]=make_periodicity(samples,true,false);
+		value["arp_active"]=make_periodicity(samples,true,true);
+		periodicity_windows[name]=value;
+	}
+	const auto session_samples=periodicity_samples_in_window(periodicity_samples, session_started_at_ms, wall_now_ms);
+	JSON session_period=make_periodicity(session_samples,false,false);
+	session_period["arp_passive"]=make_periodicity(session_samples,true,false);
+	session_period["arp_active"]=make_periodicity(session_samples,true,true);
+	periodicity_windows["session"]=session_period;
 	period["arp_passive"] = make_periodicity(periodicity_samples, true, false);
 	period["arp_active"] = make_periodicity(periodicity_samples, true, true);
-	period["current_session"] = make_periodicity(session_samples, false, false);
+	period["current_session"] = session_period;
 	period["check_interval_seconds"] = cfg.interval;
 	j["periodicity"]=period;
+	j["periodicity_windows"]=periodicity_windows;
     j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());
 	    j["check_in_progress"]=!paused && (status_pending || worker_active);
     j["rx_bps"]=rx_bps; j["tx_bps"]=tx_bps;

@@ -62,7 +62,8 @@ function textOf(root) {
     {time:'1796701935',type:'heartbeat',diagnosis:'healthy',detail:'monitor process healthy; wan_diagnosis=healthy'},
     {time:'1796701940',type:'diagnostic_outage_started',diagnosis:'gateway_unreachable',detail:'confidence=confirmed; duration_seconds=30'}
   ];
-  const rendered=await resource.render([null,null,{events:eventData},{records:[]}]);
+  const liveStatus={state:'healthy',monitor_enabled:true,last_check_available:true,last_check_at:1796701940,last_check_diagnosis:'healthy',statistics_windows:{'24h':{actual_tracking_seconds:1439,known_state_seconds:1400,measurement_coverage_percent:97.3,connectivity_availability_percent:100,confirmed_outages:0,confirmed_downtime_seconds:0,window_fully_available:false}},diagnostic_outages:{},coverage:{},periodicity:{},arp_keepalive:{state:'inactive'}};
+  const rendered=await resource.render([null,liveStatus,{events:eventData},{records:[]}]);
   const check = options.find(o => o.tab === 'monitoring' && o.option === 'interval');
   const arp = options.find(o => o.tab === 'arp' && String(o.title) === 'Request interval (seconds)');
   assert(check, 'Monitoring tab must expose Check interval');
@@ -131,7 +132,7 @@ function textOf(root) {
   assert(textOf(unknownNote).includes('Outage count is unavailable'));
   assert(!textOf(unknownNote).includes('No confirmed outages'));
 
-  const arpRender=await resource.render([null,null,{events:[]},{records:[{event:'arp_query',time_ms:1796701951000,sequence:7,result:'reply',query_type:'unicast',rtt_ms:4,device:'eth0',source_ipv4:'192.0.2.2',gateway_ipv4:'192.0.2.1'},{event:'deactivated',time_ms:1796701950000,reason:'configuration_mode_changed',previous_mode:'always',new_mode:'automatic',device:'eth0',source_ipv4:'192.0.2.2',gateway_ipv4:'192.0.2.1'}]}]);
+  const arpRender=await resource.render([null,liveStatus,{events:[]},{records:[{event:'arp_query',time_ms:1796701951000,sequence:7,result:'reply',query_type:'unicast',rtt_ms:4,device:'eth0',source_ipv4:'192.0.2.2',gateway_ipv4:'192.0.2.1'},{event:'deactivated',time_ms:1796701950000,reason:'configuration_mode_changed',previous_mode:'always',new_mode:'automatic',device:'eth0',source_ipv4:'192.0.2.2',gateway_ipv4:'192.0.2.1'}]}]);
   const arpTab=arpRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='ARP log');
   const arpPanel=arpTab.children[0];
   const toggle=walk(arpPanel,n=>n.tag==='button'&&String(n.attrs.class||'').includes('wanguard-row-toggle'))[0];
@@ -165,6 +166,64 @@ function textOf(root) {
   cycleCopyJson.attrs.click();
   const rawRecords=JSON.parse(lastTextarea.value).records;
   assert.deepStrictEqual(rawRecords.map(record=>record.query_type),['unicast','broadcast'],'query type formatting does not alter exported raw values');
+
+  const pausedStatus=Object.assign({},liveStatus,{paused:true,pause_reason:'Planned maintenance',pause_started_at:1796701900,pause_duration_seconds:300,pause_remaining_seconds:122,last_check_diagnosis:'healthy'});
+  const pausedRender=await resource.render([null,pausedStatus,{events:[]},{records:[]}]);
+  const pausedTab=pausedRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  assert(textOf(pausedTab).includes('Last known: Healthy'),'paused monitoring preserves the last completed connection result');
+  assert(textOf(pausedTab).includes('Stale'),'paused latest check is marked stale');
+  assert(textOf(pausedTab).includes('Planned maintenance')&&textOf(pausedTab).includes('Remaining'),'pause details are visible in the overview');
+  assert.strictEqual(walk(pausedTab,n=>n.tag==='button'&&textOf(n)==='Resume monitoring').length,1,'paused overview has exactly one resume button');
+  assert.strictEqual(walk(pausedTab,n=>n.tag==='button'&&textOf(n)==='Pause monitoring'&&n.disabled).length,0,'operational pause form is hidden while paused');
+  assert(walk(pausedTab,n=>n.tag==='button'&&textOf(n)==='Start new session')[0].attrs.style.includes('display:none'),'starting a session is hidden during an active pause');
+  const disabledStatus=Object.assign({},liveStatus,{monitor_enabled:false,paused:false});
+  const disabledRender=await resource.render([null,disabledStatus,{events:[]},{records:[]}]);
+  const disabledTab=disabledRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  assert(!textOf(disabledTab).includes('Monitoring controls'),'monitoring controls are omitted when monitoring is disabled');
+  assert(textOf(disabledTab).includes('Not monitored'),'disabled monitoring is not shown as a network outage');
+
+  const unavailableRender=await resource.render([null,null,{events:eventData},{records:[{event:'arp_query',time_ms:1796701951000,result:'reply',rtt_ms:4}]}]);
+  const unavailableEvents=unavailableRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Events');
+  const unavailableArp=unavailableRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='ARP log');
+  assert(textOf(unavailableEvents).includes('daemon is unavailable'),'Events explains unavailable daemon state');
+  assert(!walk(unavailableEvents,n=>n.tag==='button').length,'Events hides copy controls while daemon is unavailable');
+  assert(textOf(unavailableArp).includes('daemon is unavailable'),'ARP log explains unavailable daemon state');
+  assert(!walk(unavailableArp,n=>n.tag==='button').length&&!walk(unavailableArp,n=>n.tag==='table').length,'ARP log hides misleading values, logs and export controls while daemon is unavailable');
+  const restoredRender=await resource.render([null,liveStatus,{events:eventData},{records:[]}]);
+  assert(walk(restoredRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Events'),n=>n.tag==='button').length,'normal Events controls return when the daemon is available again');
+
+  const scopedStatus=Object.assign({},liveStatus,{status_at_ms:1796702500000,
+    arp_keepalive:Object.assign({},liveStatus.arp_keepalive,{configured_mode:'always',active:true,activation_reason:'always',activity_periods:[{started_at_ms:1796701900000,ended_at_ms:1796701950000,mode:'automatic'}]}),
+    arp_activity_comparison:{passive:{tracked_seconds:473,measured_seconds:473,confirmed_downtime_seconds:0,measurement_coverage_percent:100,availability_percent:100,retained_outage_starts:0},active:{tracked_seconds:1011,measured_seconds:1011,confirmed_downtime_seconds:0,measurement_coverage_percent:100,availability_percent:100,retained_outage_starts:0}},
+    statistics_windows:Object.assign({},liveStatus.statistics_windows,{'24h':Object.assign({},liveStatus.statistics_windows['24h'],{arp_activity_comparison:{passive:{tracked_seconds:0,measured_seconds:0,confirmed_downtime_seconds:0,retained_outage_starts:0},active:{tracked_seconds:542,measured_seconds:542,confirmed_downtime_seconds:0,measurement_coverage_percent:100,availability_percent:100,retained_outage_starts:0}}})})});
+  const scopedRender=await resource.render([null,scopedStatus,{events:[]},{records:[]}]);
+  const periodSelect=walk(scopedRender,n=>n.tag==='select'&&n.attrs.id==='wanguard-summary-period')[0];
+  periodSelect.attrs.change({target:{value:'24h'}});
+  const selectedRender=await resource.render([null,scopedStatus,{events:[]},{records:[]}]);
+  const scopedAnalysis=selectedRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  const activityTable=walk(scopedAnalysis,n=>n.tag==='table').find(table=>textOf(table).includes('ARP active'));
+  assert(activityTable&&textOf(activityTable).includes('9 min 2 s')&&!textOf(activityTable).includes('7 min 53 s'),'selected-period ARP comparison uses the selected snapshot, not daemon-wide history: '+textOf(scopedAnalysis));
+  const operatorButton=walk(scopedAnalysis,n=>n.tag==='button'&&textOf(n)==='Copy operator report')[0];
+  operatorButton.attrs.click();
+  assert(lastTextarea.value.includes('ARP active: tracked 9 min 2 s'),'operator report uses selected-period ARP context');
+  assert(lastTextarea.value.includes('Mode: Always')&&lastTextarea.value.includes('Reason: Always mode is enabled'),'operator report uses human-readable ARP mode and reason labels');
+
+  const sessionEvent={time:'1796702520',type:'monitoring_session_started',detail:'session_id=1796702520000-22408-4; started_at_ms=1796702520000'};
+  const sessionEventRender=await resource.render([null,liveStatus,{events:[sessionEvent]},{records:[]}]);
+  const sessionEventTab=sessionEventRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Events');
+  assert(textOf(sessionEventTab).includes('Previous monitoring history retained.')&&!textOf(sessionEventTab).includes('1796702520000'),'new session event is human-readable without leaking its technical identifier');
+  const sessionEventJson=walk(sessionEventTab,n=>n.tag==='button'&&textOf(n)==='Copy JSON')[0];
+  sessionEventJson.attrs.click();
+  assert.strictEqual(JSON.parse(lastTextarea.value)[0].detail,sessionEvent.detail,'session event JSON retains original technical fields');
+
+  const sessionStatus=Object.assign({},liveStatus,{monitoring_session:{started_at_ms:1796702520000,elapsed_seconds:2},statistics_windows:Object.assign({},liveStatus.statistics_windows,{session:{actual_tracking_seconds:2,known_state_seconds:2,measurement_coverage_percent:100,connectivity_availability_percent:100,confirmed_outages:0,confirmed_downtime_seconds:0,window_fully_available:true}})});
+  const sessionStartRender=await resource.render([null,sessionStatus,{events:[]},{records:[]}]);
+  const startButton=walk(sessionStartRender,n=>n.tag==='button'&&textOf(n)==='Start new session')[0];
+  startButton.attrs.click();
+  await Promise.resolve(); await Promise.resolve();
+  const afterSessionStart=await resource.render([null,sessionStatus,{events:[]},{records:[]}]);
+  const periodAfterStart=walk(afterSessionStart,n=>n.tag==='select'&&n.attrs.id==='wanguard-summary-period')[0];
+  assert.strictEqual(periodAfterStart.value,'session','successful Start new session selects Current session for immediate feedback');
   console.log('LuCI settings binding regression passed: distinct widgets, correct UCI sections, independent writes.');
   console.log('LuCI event fixture passed: only expandable events show a disclosure; event detail and copies remain useful.');
 })().catch(error => { console.error(error); process.exitCode=1; });

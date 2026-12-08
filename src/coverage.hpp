@@ -108,10 +108,13 @@ public:
 	void set_arp_context(bool active, const std::string& mode, std::int64_t wall_ms) {
 		if(!initialized_) { arp_active_=active; arp_mode_=mode; context_known_=true; return; }
 		if(context_known_ && arp_active_==active && arp_mode_==mode) return;
-		if(wall_ms>entered_ms_) append({current_,entered_ms_,wall_ms,arp_active_,context_known_,arp_mode_});
+		if(wall_ms>entered_ms_) {
+			append({current_,entered_ms_,wall_ms,arp_active_,context_known_,arp_mode_});
+			totals_ms_[static_cast<std::size_t>(current_)] += static_cast<double>(wall_ms-entered_ms_);
+		}
 		entered_ms_=std::max(entered_ms_,wall_ms); arp_active_=active; arp_mode_=mode; context_known_=true;
 	}
-	void restore(const JSON& value, const JSON& totals, std::int64_t checkpoint_ms, std::int64_t now_ms, bool was_truncated=false) {
+	void restore(const JSON& value, const JSON& totals, std::int64_t checkpoint_ms, std::int64_t now_ms, bool was_truncated=false, bool totals_include_context_splits=false) {
 		segments_.clear(); initialized_ = false; truncated_ = was_truncated;
 		totals_ms_.fill(0);
 		if (totals.type() == JSON::ARRAY)
@@ -126,6 +129,16 @@ public:
 					if (state && begin > 0 && end > begin && end <= checkpoint_ms)
 						append({*state, begin, end, value[i]["arp_active"].to_bool(), value[i]["arp_context_known"].to_bool(), value[i]["arp_mode"].to_string()});
 				} catch (...) {}
+			}
+			// Schema v1 did not add same-state ARP-context segments to aggregate
+			// coverage totals. Recover those retained intervals once on restore.
+			if(!totals_include_context_splits) {
+				for(std::size_t i=0;i+1<segments_.size();++i) {
+					const auto& current=segments_[i];
+					const auto& next=segments_[i+1];
+					if(current.state==next.state && current.end_ms==next.begin_ms)
+						totals_ms_[static_cast<std::size_t>(current.state)] += static_cast<double>(current.end_ms-current.begin_ms);
+				}
 			}
 		}
 		if (checkpoint_ms > 0 && now_ms > checkpoint_ms) {

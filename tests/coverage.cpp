@@ -18,6 +18,23 @@ int main() {
 	assert(std::abs(tracker.seconds(CoverageState::planned_pause,now)-60.0)<0.01);
 	assert(std::abs(tracker.seconds(CoverageState::confirmed_downtime,now)-30.0)<0.01);
 	assert(tracker.state()==CoverageState::confirmed_downtime);
+	CoverageTracker disabled_and_paused;
+	disabled_and_paused.begin(CoverageState::available,t0);
+	disabled_and_paused.transition(CoverageState::configuration_disabled,t0+std::chrono::seconds(60));
+	disabled_and_paused.transition(CoverageState::planned_pause,t0+std::chrono::seconds(120));
+	disabled_and_paused.transition(CoverageState::confirmed_downtime,t0+std::chrono::seconds(180));
+	now=t0+std::chrono::seconds(300);
+	const double measured=disabled_and_paused.seconds(CoverageState::available,now)+
+		disabled_and_paused.seconds(CoverageState::dns_degraded,now)+
+		disabled_and_paused.seconds(CoverageState::confirmed_downtime,now);
+	const double tracked=measured+disabled_and_paused.seconds(CoverageState::configuration_disabled,now)+
+		disabled_and_paused.seconds(CoverageState::planned_pause,now)+
+		disabled_and_paused.seconds(CoverageState::unknown,now)+
+		disabled_and_paused.seconds(CoverageState::soft_start,now);
+	assert(std::abs(measured-180.0)<0.01);
+	assert(std::abs(disabled_and_paused.seconds(CoverageState::confirmed_downtime,now)-120.0)<0.01);
+	assert(std::abs(tracked-300.0)<0.01);
+	assert(std::abs(100.0*(measured-120.0)/measured-100.0/3.0)<0.01);
 	CoverageTracker windows;
 	auto base=CoverageTracker::Clock::time_point{};
 	windows.begin(CoverageState::available,base);
@@ -55,4 +72,32 @@ int main() {
 	assert(std::abs(by_arp.downtime_seconds_for_arp(false,wall0+40000)-10.0)<0.01);
 	assert(std::abs(by_arp.tracked_seconds_for_arp(true,wall0+40000)-20.0)<0.01);
 	assert(std::abs(by_arp.downtime_seconds_for_arp(true,wall0+40000)-10.0)<0.01);
+
+	// The current measurement session starts after an older passive segment.
+	// A session-scoped comparison must clip the earlier context at its lower bound.
+	PersistentCoverageTimeline session_arp;
+	session_arp.begin(CoverageState::available,wall0);
+	session_arp.set_arp_context(false,"automatic",wall0);
+	session_arp.set_arp_context(true,"automatic",wall0+500000);
+	const auto session_end=wall0+1042000;
+	const auto session_window=session_end-(wall0+500000);
+	assert(std::abs(session_arp.tracked_seconds_for_arp(false,session_end,session_window))<0.01);
+	assert(std::abs(session_arp.measured_seconds_for_arp(false,session_end,session_window))<0.01);
+	assert(std::abs(session_arp.tracked_seconds_for_arp(true,session_end,session_window)-542.0)<0.01);
+	assert(std::abs(session_arp.measured_seconds_for_arp(true,session_end,session_window)-542.0)<0.01);
+	assert(std::abs(session_arp.tracked_seconds_for_arp(false,session_end)-500.0)<0.01);
+	PersistentCoverageTimeline unclassified_arp;
+	unclassified_arp.begin(CoverageState::available,wall0);
+	unclassified_arp.set_arp_context(false,"automatic",wall0+25000);
+	unclassified_arp.set_arp_context(true,"automatic",wall0+525000);
+	const auto classified_end=wall0+575000;
+	const auto unclassified=unclassified_arp.elapsed_seconds(classified_end)-
+		unclassified_arp.tracked_seconds_for_arp(false,classified_end)-
+		unclassified_arp.tracked_seconds_for_arp(true,classified_end);
+	assert(std::abs(unclassified-25.0)<0.01);
+	assert(std::abs(unclassified_arp.seconds(CoverageState::available,classified_end)-575.0)<0.01);
+	auto legacy_totals=JSON(std::vector<JSON>{0,0,0,50,0,0,0});
+	PersistentCoverageTimeline migrated_arp;
+	migrated_arp.restore(unclassified_arp.snapshot(classified_end),legacy_totals,classified_end,classified_end,false,false);
+	assert(std::abs(migrated_arp.seconds(CoverageState::available,classified_end)-575.0)<0.01);
 }

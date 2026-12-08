@@ -63,6 +63,16 @@ private:
 	std::deque<int64_t> starts_ms_;
 };
 
+inline std::deque<PeriodicitySample> periodicity_samples_in_window(
+		const std::deque<PeriodicitySample>& samples, std::int64_t start_ms,
+		std::int64_t end_ms) {
+	std::deque<PeriodicitySample> selected;
+	for (const auto& sample : samples)
+		if ((!start_ms || sample.started_at_ms >= start_ms) &&
+			(!end_ms || sample.started_at_ms <= end_ms)) selected.push_back(sample);
+	return selected;
+}
+
 inline PeriodicitySummary summarize_periodicity(const std::deque<PeriodicitySample>& samples,
 		bool filter_by_active_state = false, bool active_state = false,
 		int minimum_events = 5, double maximum_variation_percent = 10.0) {
