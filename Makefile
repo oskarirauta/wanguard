@@ -72,6 +72,10 @@ test-arp-keepalive: $(OBJS_DIR)/arp-keepalive-test
 test-migration:
 	python3 ./tests/config-migration.py
 
+test-luci:
+	node ./tests/luci-render.js
+	node ./tests/luci-settings-binding.js
+
 $(OBJS_DIR)/probes-test: tests/probes.cpp src/probes.cpp src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/probes.cpp src/probes.cpp
 
@@ -89,4 +93,4 @@ test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-te
 
 clean:
 	rm -rf $(OBJS_DIR) wanguardd
-.PHONY: all clean test test-arp-keepalive test-migration
+.PHONY: all clean test test-arp-keepalive test-migration test-luci
