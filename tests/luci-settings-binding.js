@@ -92,6 +92,7 @@ function textOf(root) {
   assert(String(wanguardUI.monitorCapsule('Running','running').attrs.class).includes('wanguard-monitor-good'));
   assert(String(wanguardUI.monitorCapsule('Paused','paused').attrs.class).includes('wanguard-monitor-warning'));
   assert(String(wanguardUI.monitorCapsule('Disabled','disabled').attrs.class).includes('wanguard-monitor-neutral'));
+  assert(wanguardUI.styles().includes('.wanguard-monitor-capsule{display:inline-block;align-self:flex-start;'), 'monitor capsule opts out of cross-axis flex stretching');
   assert(textOf(eventList).includes('Startup grace period: 12 s'),'simple monitoring-start event includes its grace period inline');
   assert(!expandable.some(n=>textOf(n).includes('Monitoring started')), 'simple startup events have no disclosure arrow/details');
   assert(!textOf(eventList).includes('1796701930'),'Unix timestamps stay out of human-readable event text');
@@ -145,6 +146,25 @@ function textOf(root) {
   const queryToggle=walk(arpPanel,n=>n.tag==='button'&&String(n.attrs.class||'').includes('wanguard-row-toggle')&&textOf(n).includes('ARP request'))[0];
   queryToggle.attrs.click();
   assert(textOf(arpPanel).includes('Reply')&&textOf(arpPanel).includes('Unicast'),'historical query results and query type use human-readable labels: '+textOf(arpPanel));
+
+  const cycleRender=await resource.render([null,{arp_keepalive:{requests_per_cycle:2}},{events:[]},{records:[
+    {event:'arp_query',cycle_id:'cycle-ui-1',cycle_index:1,requests_expected:2,time_ms:1796701951000,result:'reply',query_type:'unicast',rtt_ms:4},
+    {event:'arp_query',cycle_id:'cycle-ui-1',cycle_index:2,requests_expected:2,time_ms:1796701951100,result:'reply',query_type:'broadcast',rtt_ms:5}
+  ]}]);
+  const cycleTab=cycleRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='ARP log');
+  const cyclePanel=cycleTab.children[0];
+  const cycleToggle=walk(cyclePanel,n=>n.tag==='button'&&String(n.attrs.class||'').includes('wanguard-row-toggle')&&textOf(n).includes('ARP request cycle'))[0];
+  assert(cycleToggle,'multi-request cycle remains expandable');
+  cycleToggle.attrs.click();
+  const individualHeading=walk(cyclePanel,n=>n.tag==='h5'&&textOf(n)==='Individual requests')[0];
+  assert(individualHeading,'cycle expands its Individual requests table');
+  const individualTable=individualHeading.parentNode.children.find(n=>n.tag==='table');
+  const requestRows=individualTable.children.filter(n=>n.tag==='tr').slice(1);
+  assert.deepStrictEqual(requestRows.map(row=>textOf(row.children[2])),['Unicast','Broadcast'],'individual query types use the same human-readable formatting as the cycle summary');
+  const cycleCopyJson=walk(cyclePanel,n=>n.tag==='button'&&textOf(n)==='Copy JSON')[0];
+  cycleCopyJson.attrs.click();
+  const rawRecords=JSON.parse(lastTextarea.value).records;
+  assert.deepStrictEqual(rawRecords.map(record=>record.query_type),['unicast','broadcast'],'query type formatting does not alter exported raw values');
   console.log('LuCI settings binding regression passed: distinct widgets, correct UCI sections, independent writes.');
   console.log('LuCI event fixture passed: only expandable events show a disclosure; event detail and copies remain useful.');
 })().catch(error => { console.error(error); process.exitCode=1; });
