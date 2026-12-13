@@ -77,6 +77,15 @@ function textOf(root) {
   assert.notStrictEqual(check.option, arp.option, 'main and keepalive fields cannot collide in LuCI widget IDs');
   const enableMonitoring=options.find(o=>o.tab==='monitoring'&&o.option==='enabled');
   assert(String(enableMonitoring.description).includes('ARP keepalive operates independently'),'monitoring setting explains that ARP keepalive is independent of monitoring');
+  const bootBounce=options.find(o=>o.tab==='recovery'&&o.option==='boot_bounce');
+  assert(bootBounce,'Recovery tab exposes the automatic boot bounce');
+  assert.strictEqual(bootBounce.ucisection,'policy');
+  const bootDelay=options.find(o=>o.tab==='recovery'&&o.option==='boot_bounce_delay');
+  assert(bootDelay&&bootDelay.datatype==='range(60,86400)','boot bounce delay is bounded like other second-based settings');
+  assert.strictEqual(bootDelay.ucisection,'policy');
+  const bootMax=options.find(o=>o.tab==='recovery'&&o.option==='boot_bounce_max');
+  assert(bootMax&&bootMax.datatype==='range(1,10)','automatic boot bounce attempts are capped');
+  assert.strictEqual(bootMax.ucisection,'policy');
   const values={ main:{interval:'10'}, keepalive:{interval:'1',requests_per_cycle:'3'} };
   function read(option, section='main') { return values[option.ucisection || section][option.ucioption || option.option]; }
   function write(option, value, section='main') { values[option.ucisection || section][option.ucioption || option.option]=value; }
@@ -115,6 +124,21 @@ function textOf(root) {
   const eventJson=JSON.parse(lastTextarea.value);
   assert.strictEqual(eventJson.detail,eventData[2].detail,'event JSON copy preserves original raw data');
   assert.strictEqual(eventJson.time,eventData[2].time);
+  const bounceBox=walk(rendered,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-bounce-controls'))[0];
+  assert(bounceBox,'forced bounce lives under monitoring controls');
+  assert.strictEqual(bounceBox.style.display,'none','forced bounce stays hidden while the connection is healthy');
+  const sickRender=await resource.render([null,Object.assign({},liveStatus,{state:'gateway_unreachable'}),{events:[]},{records:[]}]);
+  const sickTab=sickRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  const sickBounce=walk(sickTab,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-bounce-controls'))[0];
+  assert(sickBounce&&sickBounce.style.display!=='none','forced bounce appears while the connection is unhealthy');
+  const triggerRender=await resource.render([null,liveStatus,{events:[
+    {time:'1796701945',type:'recovery_started',detail:'action=ifdown_ifup;trigger=boot_bounce'},
+    {time:'1796701946',type:'recovery_started',detail:'action=ifdown_ifup;trigger=manual_bounce'}
+  ]},{records:[]}]);
+  const triggerTab=triggerRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Events');
+  assert.strictEqual(walk(triggerTab,n=>n.tag==='dt'&&textOf(n)==='Trigger').length,2,'bounce events disclose their trigger');
+  assert(walk(triggerTab,n=>n.tag==='dd'&&textOf(n)==='Automatic boot bounce').length===1);
+  assert(walk(triggerTab,n=>n.tag==='dd'&&textOf(n)==='Manual bounce').length===1);
   const partialStatus={state:'healthy',monitor_enabled:true,last_check_available:true,last_check_at:1796701940,statistics_windows:{'24h':{actual_tracking_seconds:1439,known_state_seconds:1400,measurement_coverage_percent:97.3,connectivity_availability_percent:100,confirmed_outages:0,confirmed_downtime_seconds:0,window_fully_available:false}},diagnostic_outages:{},coverage:{},periodicity:{},arp_keepalive:{}};
   const partialRender=await resource.render([null,partialStatus,{events:[]},{records:[]}]);
   const partialStatusTab=partialRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');

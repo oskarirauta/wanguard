@@ -14,6 +14,7 @@ var callStartSession = rpc.declare({ object: 'wanguard', method: 'start_session'
 var callResetHistory = rpc.declare({ object: 'wanguard', method: 'reset_history', expect: {} });
 var callPause = rpc.declare({ object: 'wanguard', method: 'pause', params: ['duration', 'reason'], expect: {} });
 var callResume = rpc.declare({ object: 'wanguard', method: 'resume', params: ['reason'], expect: {} });
+var callBounce = rpc.declare({ object: 'wanguard', method: 'bounce', expect: {} });
 
 function safeCall(call, fallback) {
 	return Promise.resolve().then(call).catch(function() {
@@ -241,6 +242,10 @@ function humanizeLogValue(value) {
 	return text ? text.charAt(0).toUpperCase()+text.slice(1) : _('Unknown');
 }
 
+function triggerLabel(value) {
+	return ({ boot_bounce: _('Automatic boot bounce'), manual_bounce: _('Manual bounce') })[value] || humanizeLogValue(value);
+}
+
 function reasonText(reason) {
 	if (String(reason || '').toLowerCase() === 'waiting for a confirmed gateway outage')
 		return _('Waiting for a confirmed gateway outage.');
@@ -325,6 +330,7 @@ function eventDetailFields(ev) {
 		else if (key === 'recovery_action') add(_('Recovery policy'), value === 'none' ? _('Monitor only') : value === 'ifdown_ifup' ? _('Restart WAN interface') : value === 'reboot' ? _('Reboot router') : String(value));
 		else if (key === 'mode' || key === 'previous_mode' || key === 'new_mode') add(key === 'mode' ? _('Mode') : key === 'previous_mode' ? _('Previous mode') : _('New mode'), modeLabel(String(value).toLowerCase()));
 		else if (key === 'reason' || key === 'deactivation_reason') add(_('Reason'), reasonText(String(value)));
+		else if (key === 'trigger') add(_('Trigger'), triggerLabel(String(value)));
 		else if (key === 'interface' || key === 'device') add(_('WAN interface'), value);
 		else if (key === 'outage_interrupted') add(_('Active outage interrupted'), String(value) === 'true' ? _('Yes') : _('No'));
 		else if (key === 'diagnosis') add(_('Diagnosis'), diagnosisLabel(value));
@@ -386,7 +392,7 @@ function diagnosisLabel(value) {
 	return diagnoses[value] || String(value || _('Unknown')).replace(/_/g, ' ');
 }
 
-function statusPanel(status, eventHistory, pauseControls) {
+function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 	if (!status)
 		return E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, _('Connection overview')),
@@ -718,6 +724,7 @@ function statusPanel(status, eventHistory, pauseControls) {
 	var monitoringControls = status.monitor_enabled ? E('details', { 'class': 'wanguard-monitor-controls' }, [
 		E('summary', {}, _('Monitoring controls')),
 		!status.paused ? pauseControls : null,
+		!status.paused ? bounceControls : null,
 		historyControls
 	]) : null;
 
@@ -799,6 +806,11 @@ return view.extend({
 		];
 		recoveryValues.forEach(function(x){var o=add('recovery',form.Value,x[0],x[1],'policy');o.datatype='range('+x[2]+','+x[3]+')';if(x[0]!=='max_attempts')dynamicUnitHint(o,'seconds');o.retain=true;o.depends('action','ifdown_ifup');o.depends('action','reboot');});
 		var dnsRecovery=add('recovery',form.Flag,'on_dns_failure',_('Allow recovery actions for DNS-only failures'),'policy'); dnsRecovery.retain=true; dnsRecovery.depends('action','ifdown_ifup'); dnsRecovery.depends('action','reboot');
+		var bootBounce=add('recovery',form.Flag,'boot_bounce',_('Bounce WAN after boot when unhealthy'),'policy');
+		bootBounce.description=_('Take the WAN interface down and back up when the connection is still unhealthy after the delay below. The same delay separates repeated attempts.');
+		bootBounce.retain=true;
+		var bootDelay=add('recovery',form.Value,'boot_bounce_delay',_('Delay before and between boot bounces (seconds)'),'policy'); bootDelay.datatype='range(60,86400)'; dynamicUnitHint(bootDelay,'seconds'); bootDelay.retain=true; bootDelay.depends('boot_bounce','1');
+		var bootMax=add('recovery',form.Value,'boot_bounce_max',_('Maximum automatic boot bounces'),'policy'); bootMax.datatype='range(1,10)'; bootMax.retain=true; bootMax.depends('boot_bounce','1');
 		var alertHeading=add('recovery',form.DummyValue,'_local_alert_heading','');
 		alertHeading.cfgvalue=function(){return '';};
 		alertHeading.renderWidget=function(){return E('div',{'class':'wanguard-local-alert-heading'},[E('hr',{}),E('h4',{},_('Local alert'))]);};
@@ -843,8 +855,16 @@ return view.extend({
 		}},_('Pause monitoring'));
 		var pauseControls=E('div',{'class':'cbi-section'},[E('h3',{},_('Operational pause')),E('p',{},[_('Duration'),': ',pausePreset,' ',pauseCustom]),E('p',{},[_('Reason'),': ',pauseReason]),E('p',{'class':'cbi-value-description'},_('The reason is recorded in the event history.')),pauseButton,' ',pauseMessage]);
 		function updatePauseControls(status){var enabled=!!(status&&status.monitor_enabled);pauseControls.style.display=enabled&&!status.paused?'':'none';pauseButton.disabled=!enabled||!!status.paused;pausePreset.disabled=!enabled||!!status.paused;pauseCustom.disabled=!enabled||!!status.paused;pauseReason.disabled=!enabled||!!status.paused;pauseMessage.textContent=status?'':_('Wanguard daemon is unavailable');}
+		var bounceMessage=E('span',{},'');
+		var bounceButton=E('button',{'class':'cbi-button cbi-button-action','type':'button','click':function(){
+			if(!window.confirm(_('Take the WAN interface down and back up again now?'))) return;
+			callBounce().then(function(r){bounceMessage.textContent=r&&r.ok?_('WAN bounce started'):(r&&r.error||_('Unable to start bounce')); if (refreshWanguardView) refreshWanguardView();});
+		}},_('Bounce WAN now'));
+		var bounceControls=E('div',{'class':'cbi-section wanguard-bounce-controls'},[E('h3',{},_('Connection actions')),E('p',{},_('Take the WAN interface down and back up once. The bounce is recorded in the event history.')),bounceButton,' ',bounceMessage]);
+		function updateBounceControls(status){var show=!!(status&&status.monitor_enabled&&!status.paused&&status.state&&status.state!=='healthy'&&status.state!=='starting');bounceControls.style.display=show?'':'none';bounceButton.disabled=!show;if(!status)bounceMessage.textContent=_('Wanguard daemon is unavailable');}
 		updatePauseControls(data[1]);
-		current=statusPanel(data[1],data[2].events||[],pauseControls);
+		updateBounceControls(data[1]);
+		current=statusPanel(data[1],data[2].events||[],pauseControls,bounceControls);
 		var eventList=E('div',{}), currentEvents=[], eventLimit=100;
 		function eventSummary(ev) {
 			var time=ev.time?localTime(Number(ev.time)*1000):_('Unknown time');
@@ -1025,8 +1045,8 @@ return view.extend({
 		var settingsTab=E('div',{'class':'wanguard-ui','data-tab':'settings','data-tab-title':_('Settings')});
 		refreshWanguardView = function(){return Promise.all([safeCall(callStatus,null),safeCall(callHistory,{events:[]}),safeCall(callArpLog,{records:[]})]).then(function(v){
 			var scrollTop=window.scrollY, statusOpen=captureOpenDetails(statusTab.firstChild), eventOpen=captureOpenDetails(eventList), arpOpen=captureOpenDetails(arpPanel);
-			var oldStatus=statusTab.firstChild, nextStatus=statusPanel(v[0],v[1].events||[],pauseControls);
-			statusTab.replaceChild(nextStatus,oldStatus);current=nextStatus;updatePauseControls(v[0]);renderEvents(v[1].events||[],!!v[0]);renderArp(v[0],v[2],v[1].events||[]);
+			var oldStatus=statusTab.firstChild, nextStatus=statusPanel(v[0],v[1].events||[],pauseControls,bounceControls);
+			statusTab.replaceChild(nextStatus,oldStatus);current=nextStatus;updatePauseControls(v[0]);updateBounceControls(v[0]);renderEvents(v[1].events||[],!!v[0]);renderArp(v[0],v[2],v[1].events||[]);
 			window.requestAnimationFrame(function(){restoreOpenDetails(nextStatus,statusOpen);restoreOpenDetails(eventList,eventOpen);restoreOpenDetails(arpPanel,arpOpen);window.scrollTo(window.scrollX,scrollTop);});
 		});};
 		poll.add(function(){ return refreshWanguardView(); });
