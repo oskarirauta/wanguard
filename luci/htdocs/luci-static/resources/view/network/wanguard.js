@@ -858,14 +858,17 @@ return view.extend({
 				copyControl(_('Copy'),function(){return summaryText(currentEvents);}), ' ',
 				copyControl(_('Copy JSON'),function(){return JSON.stringify(events||[],null,2);})
 			]));
-			var previousDate = null;
+			var previousDate = null, stripe = 0;
 			currentEvents.forEach(function(ev) {
 				var milliseconds = ev.time ? Number(ev.time) * 1000 : 0;
 				var dateKey = milliseconds ? localDate(milliseconds) : _('Unknown date');
 				if (dateKey !== previousDate) {
 					eventList.appendChild(E('h4', {'class':'wanguard-event-date'}, dateKey));
 					previousDate = dateKey;
+					stripe = 0;
 				}
+				var rowClass = wanguardUI.eventRowClass ? wanguardUI.eventRowClass(stripe) : 'wanguard-event-row';
+				stripe++;
 				var stamp=milliseconds?localClock(milliseconds):_('Unknown time');
 				var label=eventLabel(ev.type,ev.reason||ev.deactivation_reason||ev.activation_reason);
 				var detail=eventDescription(ev), fields=eventDetailFields(ev), hasDetails=fields.length>0;
@@ -882,11 +885,11 @@ return view.extend({
 						copyControl(_('Copy event'),function(){return description+'\n'+fields.map(function(pair){return pair[0]+': '+pair[1];}).join('\n');}), ' ',
 						copyControl(_('Copy JSON'),function(){return JSON.stringify(ev,null,2);})
 					])];
-					eventList.appendChild(E('details',{'class':'wanguard-event-row','data-preserve-key':key},[
+					eventList.appendChild(E('details',{'class':rowClass,'data-preserve-key':key},[
 						E('summary',{'class':'wanguard-event-disclosure'},line), E('div',{},expanded.slice(1))
 					]));
 				} else {
-					eventList.appendChild(E('div',{'class':'wanguard-event-row'},[line]));
+					eventList.appendChild(E('div',{'class':rowClass},[line]));
 				}
 			});
 			if (currentEvents.length < allEvents.length) eventList.appendChild(E('button',{'class':'cbi-button cbi-button-neutral','type':'button','click':function(){eventLimit=Math.min(allEvents.length,eventLimit+100);renderEvents(events||[]);}},_('Show 100 more events')));

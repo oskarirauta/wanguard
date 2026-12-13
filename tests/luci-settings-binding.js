@@ -104,7 +104,9 @@ function textOf(root) {
   assert(String(settingsTab.attrs.class).includes('wanguard-ui'),'Settings tab provides the scope required by the Local alert separator styles');
   assert.strictEqual(walk(eventList,n=>n.attrs&&n.attrs.class==='wanguard-event-disclosure-icon').length,1,'only events with useful details receive a disclosure arrow');
   assert(textOf(expandable[0]).includes('Confirmed'),'expanded diagnostic event exposes useful human-readable evidence');
-  assert.strictEqual(walk(eventList,n=>n.attrs&&n.attrs.class==='wanguard-event-row').length,3);
+  const eventRows=walk(eventList,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-event-row'));
+  assert.strictEqual(eventRows.length,3);
+  assert(eventRows.every((n,i)=>String(n.attrs.class).includes(i%2?'cbi-rowstyle-2':'cbi-rowstyle-1')),'event rows alternate LuCI cbi-rowstyle classes per day group');
   const copyButtons=walk(expandable[0],n=>n.tag==='button');
   copyButtons.find(b=>textOf(b).includes('Copy event')).attrs.click();
   assert(lastTextarea.value.includes('Confidence: confirmed'));
