@@ -93,6 +93,10 @@ int main(int argc,char** argv) {
                 std::string reason; try { if(args.contains("reason")) reason=args["reason"].to_string(); } catch(...) {}
                 std::string error; bool ok=monitor->resume(reason,error);
                 r["ok"]=ok; if(!ok) r["error"]=error;
+            } },
+            { .name="bounce", .cb=[&monitor](const std::string&,const JSON&,JSON& r){
+                std::string error; bool ok=monitor->bounce(error);
+                r["ok"]=ok; if(!ok) r["error"]=error;
             } }
         });
         uloop::task::add([&monitor]() -> int {

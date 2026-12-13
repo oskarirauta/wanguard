@@ -71,7 +71,10 @@ const std::string& fallback_config() {
 		"\toption max_attempts '1'\n"
 		"\toption cooldown '1800'\n"
 		"\toption verification_timeout '180'\n"
-		"\toption on_dns_failure '0'\n\n"
+		"\toption on_dns_failure '0'\n"
+		"\toption boot_bounce '0'\n"
+		"\toption boot_bounce_delay '180'\n"
+		"\toption boot_bounce_max '3'\n\n"
 		"config history 'limits'\n"
 		"\toption max_events '100'\n"
 		"\toption persistent_path ''\n"
@@ -160,7 +163,7 @@ JSON probe_json(const std::string& method,const std::string& target,const std::s
 Monitor::Monitor(std::chrono::steady_clock::time_point process_started,std::time_t process_wall_started,
 		const volatile std::sig_atomic_t& signal):
 	stop_signal(signal), started(process_started), last_recovery(started-std::chrono::hours(24)), wall_started(process_wall_started),
-	next_check(started), previous_metrics(started), last_heartbeat(started) {
+	next_check(started), previous_metrics(started), last_heartbeat(started), boot_bounce_last(process_started) {
 	std::string error;
 	reload(error);
 	if(!cfg.persistent_history_path.empty()) {
@@ -347,6 +350,9 @@ bool Monitor::reload(std::string& error) {
 		candidate.max_attempts=std::clamp<long long>(number(option(p,"recovery","policy","max_attempts","1"),1),0,10);
 		candidate.cooldown=std::clamp<long long>(number(option(p,"recovery","policy","cooldown","1800"),1800),60,86400);
 		candidate.verify_timeout=std::clamp<long long>(number(option(p,"recovery","policy","verification_timeout","180"),180),30,900);
+		candidate.boot_bounce=option(p,"recovery","policy","boot_bounce","0")=="1";
+		candidate.boot_bounce_delay=std::clamp<long long>(number(option(p,"recovery","policy","boot_bounce_delay","180"),180),60,86400);
+		candidate.boot_bounce_max=std::clamp<long long>(number(option(p,"recovery","policy","boot_bounce_max","3"),3),1,10);
 		candidate.dns_name=option(p,"monitor","main","dns_name","example.com");
 		candidate.ping_targets=list_option(p,"monitor","main","ping_targets","1.1.1.1 8.8.8.8");
 		candidate.local_dns_server=option(p,"monitor","main","local_dns_server","127.0.0.1");
@@ -893,6 +899,7 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		}
 	}
 	else {
+		boot_bounce_attempts=0;
 		if(successes<=cfg.recover_count) ++successes;
 		failures=0;
 		recovery_machine.verification_unknown_sample();
@@ -934,20 +941,14 @@ void Monitor::apply(const ProbeSnapshot& result) {
 				return;
 			}
 		}
-		if(!stop_signal && recovery_machine.begin(cfg.recovery)) {
-			last_recovery=now;
-			active_recovery_action=cfg.recovery;
-			recovery_call_pending=true;
-			++config_generation;
-			const auto request=++recovery_request;
-			recovery_phase_started=now;
-			if(cfg.recovery=="ifdown_ifup") {
-				recovery_interface=cfg.wan;
-				up_requests=0;
-				bus->call_async("network.interface."+recovery_interface,"down",JSON(),[this,request](const JSON&,bool ok) {
-					if(request==recovery_request) complete_down(ok);
-				});
-			} else {
+		if(cfg.recovery=="reboot") {
+			if(!stop_signal && recovery_machine.begin(cfg.recovery)) {
+				last_recovery=now;
+				active_recovery_action=cfg.recovery;
+				recovery_call_pending=true;
+				++config_generation;
+				const auto request=++recovery_request;
+				recovery_phase_started=now;
 				bus->call_async("system","reboot",JSON(),[this,request](const JSON&,bool ok) {
 					if(request!=recovery_request) return;
 					recovery_call_pending=false;
@@ -956,11 +957,59 @@ void Monitor::apply(const ProbeSnapshot& result) {
 					else
 						event("recovery_failed","System reboot request was not acknowledged; reboot guard remains armed.");
 				});
+				event("recovery_started",cfg.recovery);
 			}
-			event("recovery_started",cfg.recovery);
+		} else {
+			begin_interface_bounce(cfg.recovery);
+		}
+	}
+	if(!stop_signal) {
+		BootBounceGate bounce_gate;
+		bounce_gate.enabled=cfg.boot_bounce; bounce_gate.monitor_enabled=cfg.enabled; bounce_gate.paused=paused;
+		bounce_gate.interface_configured=!cfg.wan.empty(); bounce_gate.conclusive=result.diagnosis.conclusive;
+		bounce_gate.connectivity_lost=connectivity_lost;
+		bounce_gate.busy=(recovery_machine.phase()!=RecoveryPhase::idle || recovery_call_pending);
+		bounce_gate.attempts=boot_bounce_attempts; bounce_gate.maximum_attempts=cfg.boot_bounce_max;
+		bounce_gate.seconds_since_ready=std::chrono::duration_cast<std::chrono::seconds>(now-boot_bounce_last).count();
+		bounce_gate.delay_seconds=cfg.boot_bounce_delay;
+		if(boot_bounce_allowed(bounce_gate) && begin_interface_bounce("action=ifdown_ifup;trigger=boot_bounce")) {
+			++boot_bounce_attempts;
+			boot_bounce_last=now;
 		}
 	}
 	next_check=metric_now+std::chrono::seconds(cfg.interval);
+}
+bool Monitor::begin_interface_bounce(const std::string& detail) {
+	if(stop_signal || recovery_call_pending) return false;
+	if(!recovery_machine.begin("ifdown_ifup")) return false;
+	const auto now=std::chrono::steady_clock::now();
+	last_recovery=now;
+	active_recovery_action="ifdown_ifup";
+	recovery_call_pending=true;
+	++config_generation;
+	const auto request=++recovery_request;
+	recovery_phase_started=now;
+	recovery_interface=cfg.wan;
+	up_requests=0;
+	bus->call_async("network.interface."+recovery_interface,"down",JSON(),[this,request](const JSON&,bool ok) {
+		if(request==recovery_request) complete_down(ok);
+	});
+	event("recovery_started",detail);
+	return true;
+}
+bool Monitor::bounce(std::string& error) {
+	error.clear();
+	if(stop_signal) { error="Daemon is stopping."; return false; }
+	if(paused) { error="Monitoring is paused."; return false; }
+	if(!cfg.enabled) { error="Monitoring is disabled."; return false; }
+	if(cfg.wan.empty()) { error="WAN interface is not configured."; return false; }
+	if(recovery_machine.phase()!=RecoveryPhase::idle || recovery_call_pending) {
+		error="A recovery action is already running."; return false;
+	}
+	if(!begin_interface_bounce("action=ifdown_ifup;trigger=manual_bounce")) {
+		error="Could not start the WAN bounce."; return false;
+	}
+	return true;
 }
 void Monitor::complete_down(bool ok) {
 	++recovery_request;

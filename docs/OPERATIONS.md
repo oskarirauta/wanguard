@@ -59,6 +59,9 @@ use its ubus `reload` method or restart that process after editing UCI.
 | `recovery.policy.cooldown` | Minimum time between attempts | `1800` seconds |
 | `recovery.policy.verification_timeout` | Time allowed to verify recovery | `180` seconds |
 | `recovery.policy.on_dns_failure` | Allows recovery for DNS-only failures | `0` |
+| `recovery.policy.boot_bounce` | Bounces WAN after boot while unhealthy | `0` |
+| `recovery.policy.boot_bounce_delay` | Delay before the first and between repeated boot bounces | `180` seconds |
+| `recovery.policy.boot_bounce_max` | Maximum automatic boot bounces | `3` |
 | `history.limits.max_events` | In-memory history capacity | `100` |
 | `history.limits.persistent_path` | Optional persistent JSONL event file | empty (disabled) |
 | `history.limits.persistent_max_events` | Maximum records retained in that file | `500` |
@@ -96,6 +99,23 @@ until Wanguard confirms a healthy connection, even if the previous reboot
 request was not acknowledged. If the daemon cannot safely create the marker,
 it blocks the automatic reboot and logs a warning. The marker needs writable
 storage under `/etc` that survives a reboot.
+
+### Boot bounce and forced bounce
+
+`boot_bounce` helps routers whose WAN join stalls after a reboot: once the
+configured delay has passed since the daemon started, Wanguard takes the WAN
+interface down and back up while conclusive measurements still report lost
+connectivity. The same delay separates repeated attempts, the attempt counter
+resets on a healthy measurement, and no further automatic bounces run after
+`boot_bounce_max` is reached. Bounces never fire while monitoring is paused or
+disabled, while another recovery action runs, or without a configured WAN
+interface. Every bounce is recorded in the event history with its trigger
+(`boot_bounce` or `manual_bounce`).
+
+The Status page offers a one-shot `Bounce WAN now` action under Monitoring
+controls whenever the diagnosis is unhealthy. It calls the ubus `bounce`
+method, which takes the interface down and up once without waiting for the
+automatic delay.
 
 ### ARP keepalive
 

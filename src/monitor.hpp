@@ -30,6 +30,7 @@ public:
     int interval() const;
     bool pause(const std::string& reason,int duration_seconds,std::string& error);
     bool resume(const std::string& reason,std::string& error);
+    bool bounce(std::string& error);
     void shutdown(const std::string& reason);
     bool shutdown_ready() const;
 private:
@@ -38,7 +39,8 @@ private:
         int interval = 10, fail_count = 3, recover_count = 2, timeout = 2, startup_grace = 120;
         int history_size = 100, persistent_history_size = 500, persistent_history_bytes = 262144;
         int min_outage = 120, max_attempts = 1, cooldown = 1800, verify_timeout = 180;
-        bool enabled = false, alert = false, recover_dns = false;
+        int boot_bounce_delay = 180, boot_bounce_max = 3;
+        bool enabled = false, alert = false, recover_dns = false, boot_bounce = false;
         std::string recovery = "none", dns_name = "example.com";
         std::string ping_targets = "1.1.1.1 8.8.8.8";
         std::string local_dns_server = "127.0.0.1";
@@ -111,6 +113,9 @@ private:
     bool connectivity_lost = false, dns_problem = false;
     int failures = 0, successes = 0, recoveries = 0, outages = 0;
     RecoveryMachine recovery_machine;
+    bool begin_interface_bounce(const std::string& detail);
+    int boot_bounce_attempts = 0;
+    std::chrono::steady_clock::time_point boot_bounce_last{};
     std::string active_recovery_action;
     ConnectionLifecycle connectivity_lifecycle;
     std::chrono::steady_clock::time_point recovery_phase_started;

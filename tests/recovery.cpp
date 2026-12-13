@@ -77,4 +77,19 @@ int main() {
 	assert(paused.cancel_verification());
 	assert(paused.phase()==RecoveryPhase::idle);
 	assert(!paused.cancel_verification());
+
+	BootBounceGate b;
+	b.enabled=true; b.monitor_enabled=true; b.interface_configured=true; b.conclusive=true;
+	b.connectivity_lost=true; b.maximum_attempts=3; b.delay_seconds=180; b.seconds_since_ready=180;
+	assert(boot_bounce_allowed(b));
+	b.seconds_since_ready=179; assert(!boot_bounce_allowed(b)); b.seconds_since_ready=180;
+	b.attempts=3; assert(!boot_bounce_allowed(b)); b.attempts=2; assert(boot_bounce_allowed(b));
+	b.connectivity_lost=false; assert(!boot_bounce_allowed(b)); b.connectivity_lost=true;
+	b.conclusive=false; assert(!boot_bounce_allowed(b)); b.conclusive=true;
+	b.paused=true; assert(!boot_bounce_allowed(b)); b.paused=false;
+	b.monitor_enabled=false; assert(!boot_bounce_allowed(b)); b.monitor_enabled=true;
+	b.interface_configured=false; assert(!boot_bounce_allowed(b)); b.interface_configured=true;
+	b.busy=true; assert(!boot_bounce_allowed(b)); b.busy=false;
+	b.enabled=false; assert(!boot_bounce_allowed(b)); b.enabled=true;
+	assert(boot_bounce_allowed(b));
 }

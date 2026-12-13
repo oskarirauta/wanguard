@@ -48,6 +48,26 @@ inline bool recovery_allowed(const RecoveryGates& g) {
 		g.attempts < g.maximum_attempts && g.minimum_outage_elapsed && g.cooldown_elapsed;
 }
 
+struct BootBounceGate {
+	bool enabled = false;
+	bool monitor_enabled = false;
+	bool paused = false;
+	bool interface_configured = false;
+	bool conclusive = false;
+	bool connectivity_lost = false;
+	bool busy = false;
+	int attempts = 0;
+	int maximum_attempts = 0;
+	long long seconds_since_ready = 0;
+	long long delay_seconds = 0;
+};
+
+inline bool boot_bounce_allowed(const BootBounceGate& g) {
+	return g.enabled && g.monitor_enabled && !g.paused && g.interface_configured &&
+		g.conclusive && g.connectivity_lost && !g.busy &&
+		g.attempts < g.maximum_attempts && g.seconds_since_ready >= g.delay_seconds;
+}
+
 class RecoveryMachine {
 public:
 	RecoveryPhase phase() const { return current; }
