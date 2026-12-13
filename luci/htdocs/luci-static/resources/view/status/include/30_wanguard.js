@@ -34,6 +34,15 @@ function formatDuration(seconds) {
 	return parts.join(' ');
 }
 
+function coarseDuration(seconds) {
+	var n = Number(seconds);
+	if (!Number.isFinite(n))
+		return formatDuration(seconds);
+	if (n >= 300)
+		return formatDuration(Math.floor(n / 60) * 60);
+	return formatDuration(n);
+}
+
 function formatPercent(value) {
 	if (wanguardUI && wanguardUI.percentShort)
 		return wanguardUI.percentShort(value);
@@ -187,7 +196,7 @@ return baseclass.extend({
 
 		if (online) {
 			if (uptime)
-				row(_('Uptime'), formatDuration(uptime.seconds) + ' (' + _('since %s').format(formatTime(latestConnected.time)) + ')');
+				row(_('Uptime'), coarseDuration(uptime.seconds) + ' (' + _('since %s').format(formatTime(latestConnected.time)) + ')');
 			else if (status.ever_connected)
 				row(_('Uptime'), _('Before retained event history'));
 			else
@@ -210,7 +219,7 @@ return baseclass.extend({
 			row(_('Current outage duration'), '%t'.format(status.outage_seconds || 0));
 
 		var availability = coverage.connectivity_availability_percent != null ? formatPercent(coverage.connectivity_availability_percent) : _('Unknown');
-		var uptimeValue = uptime ? formatDuration(uptime.seconds) : _('—');
+		var uptimeValue = uptime ? coarseDuration(uptime.seconds) : _('—');
 		var uptimeNote = uptime ? _('since %s').format(formatTime(latestConnected.time)) : null;
 		var hero = E('div', { 'class': 'wanguard-ui' }, [
 			E('style', {}, wanguardUI.styles()),

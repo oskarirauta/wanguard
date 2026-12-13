@@ -75,6 +75,7 @@ test-migration:
 test-luci:
 	node ./tests/luci-render.js
 	node ./tests/luci-settings-binding.js
+	node ./tests/luci-overview.js
 
 $(OBJS_DIR)/probes-test: tests/probes.cpp src/probes.cpp src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/probes.cpp src/probes.cpp

@@ -47,6 +47,13 @@ function copyControl(label, getText) {
 	} }, label), ' ', feedback ]);
 }
 
+function coarseDurationText(seconds) {
+	var n = Number(seconds);
+	if (!Number.isFinite(n)) return durationText(seconds);
+	if (n >= 300) return durationText(Math.floor(n / 60) * 60);
+	return durationText(n);
+}
+
 function durationText(seconds) {
 	if (seconds === null || seconds === undefined || seconds === '') return _('Unknown');
 	seconds = Number(seconds);
@@ -423,7 +430,7 @@ function statusPanel(status, eventHistory, pauseControls) {
 		wanguardUI.kpi(_('Availability'), percentText(selected.connectivity_availability_percent)),
 		wanguardUI.kpi(_('Confirmed outages'), selected.confirmed_outages == null ? _('Unknown') : String(selected.confirmed_outages), selected.active_outage ? _('One outage is active') : null),
 		wanguardUI.kpi(_('Total downtime'), selected.confirmed_downtime_seconds == null ? _('Unknown') : durationText(selected.confirmed_downtime_seconds)),
-		wanguardUI.kpi(_('Monitoring duration'), durationText(selected.actual_tracking_seconds)),
+		wanguardUI.kpi(_('Monitoring duration'), coarseDurationText(selected.actual_tracking_seconds)),
 		wanguardUI.kpi(_('Measurement coverage'), percentText(selected.measurement_coverage_percent)),
 		wanguardUI.kpi(_('Measured time'), durationText(selected.known_state_seconds))
 	]) : null;
@@ -438,7 +445,7 @@ function statusPanel(status, eventHistory, pauseControls) {
 		periodNoteLines.push(_('There is not enough measurement data to assess this period yet.'));
 	}
 	if (selected.window_fully_available === false && selectedWindow !== 'all') {
-		periodNoteLines.push(selectedWindow === 'session' ? _('Only %s of the current session is available.').format(durationText(selected.actual_tracking_seconds || 0)) : _('Only %s of the selected %s period is available.').format(durationText(selected.actual_tracking_seconds || 0), windowPeriodName(selectedWindow)));
+		periodNoteLines.push(selectedWindow === 'session' ? _('Only %s of the current session is available.').format(coarseDurationText(selected.actual_tracking_seconds || 0)) : _('Only %s of the selected %s period is available.').format(coarseDurationText(selected.actual_tracking_seconds || 0), windowPeriodName(selectedWindow)));
 	}
 	var periodNote = E('p', { 'class': 'cbi-value-description wanguard-period-note' }, periodNoteLines.map(function(line) { return E('span', { 'class': 'wanguard-period-note-line' }, line); }));
 	var sessionStartedMs = Number(status.monitoring_session && status.monitoring_session.started_at_ms || 0);

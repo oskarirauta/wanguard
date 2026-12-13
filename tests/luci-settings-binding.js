@@ -121,8 +121,18 @@ function textOf(root) {
   const note=walk(partialStatusTab,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-period-note'))[0];
   assert(note,'status renders one combined period information element');
   assert.strictEqual(note.children.filter(Boolean).length,2,'no-outage summary and partial-history text share one native info element');
-  assert(textOf(note).includes('23 min 59 s')&&textOf(note).includes('24-hour period'));
+  assert(textOf(note).includes('23 min')&&textOf(note).includes('24-hour period'));
+  assert(!textOf(note).includes('59 s'),'monitoring durations at five minutes or more omit seconds');
   assert(!textOf(note).includes('ⓘ'),'the LuCI theme supplies the sole info icon');
+  async function periodNoteText(trackingSeconds) {
+    partialStatus.statistics_windows['24h'].actual_tracking_seconds=trackingSeconds;
+    const scoped=await resource.render([null,partialStatus,{events:[]},{records:[]}]);
+    const scopedTab=scoped.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+    return textOf(walk(scopedTab,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-period-note'))[0]);
+  }
+  assert((await periodNoteText(299)).includes('4 min 59 s'),'durations under five minutes keep seconds');
+  assert(!(await periodNoteText(301)).includes(' 1 s'),'durations over five minutes omit seconds');
+  partialStatus.statistics_windows['24h'].actual_tracking_seconds=1439;
   partialStatus.statistics_windows['24h'].window_fully_available=true;
   const fullRender=await resource.render([null,partialStatus,{events:[]},{records:[]}]);
   const fullTab=fullRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
