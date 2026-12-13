@@ -144,102 +144,45 @@ return baseclass.extend({
 	render: function(data) {
 		var status = data[0];
 		var events = data[1] && Array.isArray(data[1].events) ? data[1].events : [];
-		var table = E('table', { 'class': 'table' });
-
-		function row(label, value) {
-			if (value == null || value === '')
-				value = _('Unknown');
-
-			table.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '33%' }, label),
-				E('td', { 'class': 'td left' }, value)
-			]));
-		}
 
 		if (!status) {
-			row(_('Monitor'), _('Daemon unavailable'));
+			var table = E('table', { 'class': 'table' });
+			table.appendChild(E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'width': '33%' }, _('Monitor')),
+				E('td', { 'class': 'td left' }, _('Daemon unavailable'))
+			]));
 			return table;
 		}
 
-		var connectivity = status.connectivity_state || _('Unknown');
 		var latestConnected = latestEvent(events, [ 'connectivity_established', 'connectivity_restored' ]);
-		var latestLost = latestEvent(events, [ 'connectivity_lost', 'initial_connectivity_failure' ]);
-		var online = connectivity === 'online';
-		var uptime = online ? elapsedSince(latestConnected) : null;
-
-		if (status.paused)
-			row(_('Monitor'), _('Paused'));
-		else if (!status.monitor_enabled)
-			row(_('Monitor'), _('Disabled'));
-		else
-			row(_('Monitor'), _('Active'));
-
-		var confidence = status.confidence ? String(status.confidence) : '';
-		var badge = diagnosisBadge(status);
-		row(_('Current diagnosis'), confidence && confidence.toLowerCase() !== 'confirmed' ? [ badge, ' (' + confidence + ')' ] : badge);
-		row(_('Connectivity'), status.connectivity_state_stale ? connectivity + ' (' + _('last known') + ')' : connectivity);
+		var uptime = status.connectivity_state === 'online' ? elapsedSince(latestConnected) : null;
 		var outages = status.diagnostic_outages || {};
 		var coverage = status.coverage || {};
-		row(_('Confirmed diagnostic outages'), outages.confirmed_outages || 0);
-		row(_('Recovered diagnostic outages'), outages.recovered_outages || 0);
-		row(_('Active diagnostic outage'), outages.active_outage ? _('Yes — %s').format(formatDuration(outages.active_duration_seconds)) : _('No'));
-		row(_('Observed downtime'), formatDuration(outages.total_observed_downtime_seconds));
-		if (coverage.connectivity_availability_percent != null)
-			row(_('Measured availability'), formatPercent(coverage.connectivity_availability_percent));
-		row(_('Lifecycle loss transitions (thresholded)'), status.connectivity_losses || 0);
-
-		var pill = arpPill(status);
-		if (pill)
-			row(_('ARP keepalive'), pill);
-		else
-			row(_('ARP keepalive'), _('Not reported'));
-
-		if (online) {
-			if (uptime)
-				row(_('Uptime'), coarseDuration(uptime.seconds) + ' (' + _('since %s').format(formatTime(latestConnected.time)) + ')');
-			else if (status.ever_connected)
-				row(_('Uptime'), _('Before retained event history'));
-			else
-				row(_('Uptime'), _('Awaiting confirmed connection'));
-		}
-		else if (latestConnected && latestLost && Number(latestLost.time) >= Number(latestConnected.time)) {
-			row(_('Last online period'), formatTime(latestConnected.time) + ' – ' + formatTime(latestLost.time));
-		}
-		else if (latestConnected) {
-			row(_('Last confirmed online'), formatTime(latestConnected.time));
-		}
-		else if (status.ever_connected) {
-			row(_('Last confirmed online'), _('Before retained event history'));
-		}
-		else {
-			row(_('Last confirmed online'), _('No confirmed connection this session'));
-		}
-
-		if (status.outage)
-			row(_('Current outage duration'), '%t'.format(status.outage_seconds || 0));
 
 		var availability = coverage.connectivity_availability_percent != null ? formatPercent(coverage.connectivity_availability_percent) : _('Unknown');
 		var uptimeValue = uptime ? coarseDuration(uptime.seconds) : _('—');
-		var uptimeNote = uptime ? _('since %s').format(formatTime(latestConnected.time)) : null;
-		var hero = E('div', { 'class': 'wanguard-ui' }, [
+		var uptimeNote = uptime ? _('since %s').format(formatTime(latestConnected.time)) :
+			status.ever_connected ? _('Before retained event history') : _('Awaiting confirmed connection');
+		var outageNote = _('Recovered %d · downtime %s').format(outages.recovered_outages || 0, formatDuration(outages.total_observed_downtime_seconds));
+
+		return E('div', { 'class': 'wanguard-ui' }, [
 			E('style', {}, wanguardUI.styles()),
 			E('div', { 'class': 'wanguard-overview-hero' }, [
 				E('div', { 'class': 'wanguard-hero-top' }, [
-					E('div', {}, [ badge, ' ', E('span', { 'class': 'wanguard-hero-sub' }, status.connectivity_state_stale ? connectivity + ' (' + _('last known') + ')' : connectivity) ]),
-					wanguardUI.monitorCapsule(monitorLabel(status), monitorTone(status))
+					wanguardUI.monitorCapsule(monitorLabel(status), monitorTone(status)),
+					diagnosisBadge(status)
 				]),
-				E('div', { 'class': 'wanguard-kpi-grid wanguard-hero-kpis' }, [
+				E('div', { 'class': 'wanguard-hero-kpis' }, [
 					wanguardUI.kpi(_('Availability'), availability),
 					wanguardUI.kpi(_('Uptime'), uptimeValue, uptimeNote),
-					wanguardUI.kpi(_('Confirmed outages'), String(outages.confirmed_outages || 0), outages.active_outage ? _('One outage is active') : null),
+					wanguardUI.kpi(_('Outages'), String(outages.confirmed_outages || 0), outageNote),
 					E('div', { 'class': 'wanguard-kpi' }, [
 						E('div', { 'class': 'wanguard-kpi-title' }, _('ARP keepalive')),
-						E('div', { 'class': 'wanguard-kpi-value' }, pill || _('Not reported'))
+						E('div', {}, arpPill(status) || _('Not reported'))
 					])
-				])
+				]),
+				outages.active_outage ? E('p', { 'class': 'alert-message' }, _('Active outage: %s so far').format(formatDuration(outages.active_duration_seconds))) : null
 			])
 		]);
-
-		return E('div', {}, [ hero, table ]);
 	}
 });

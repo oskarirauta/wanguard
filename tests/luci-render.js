@@ -81,7 +81,7 @@ assert.strictEqual(moduleValue.eventRowClass(1), 'wanguard-event-row cbi-rowstyl
 const pill = moduleValue.arpPill('automatic', 'inactive', false);
 assert.strictEqual(pill.tag, 'span');
 assert.strictEqual(pill.children.length, 2);
-assert.strictEqual(pill.children[0].children, 'AUTOMATIC');
+assert.strictEqual(pill.children[0].children, 'AUTO');
 assert.strictEqual(pill.children[1].children, 'INACTIVE');
 const activePill = moduleValue.arpPill('automatic', 'active', true);
 assert(activePill.attrs.class.indexOf('wanguard-arp-on') !== -1);
