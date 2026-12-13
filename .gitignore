@@ -69,5 +69,5 @@ Testing/
 .cache/
 
 # Local build products
-/wanguardd
+/wanguard
 /objs/

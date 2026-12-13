@@ -6,7 +6,7 @@ action disabled.
 
 ## Runtime
 
-- `wanguardd` is a C++20 procd service and the only owner of monitoring state.
+- `wanguard` is a C++20 procd service and the only owner of monitoring state.
 - At process startup it records wall-clock start time and waits through the
   configured soft-start grace (120 seconds by default) before requesting WAN
   status or sending probes. This lets OpenWrt establish the link without

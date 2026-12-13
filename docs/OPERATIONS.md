@@ -265,7 +265,7 @@ Warnings and errors remain visible. `--help` lists all options. Severe
 connectivity transitions and failed recovery also use syslog.
 
 ```sh
-/usr/sbin/wanguardd --help
+/usr/sbin/wanguard --help
 logread -e wanguard
 ```
 
@@ -328,7 +328,7 @@ through their `Makefile.inc` files.
 make
 ```
 
-The build creates `wanguardd`. `make test` runs the focused pure C++ diagnosis,
+The build creates `wanguard`. `make test` runs the focused pure C++ diagnosis,
 probe, recovery, neighbor, lifecycle, startup, periodicity, coverage, and
 configuration-bootstrap checks. Live WAN recovery and reboot actions are not
 appropriate as routine tests; recovery defaults to `none`.

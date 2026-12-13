@@ -18,7 +18,7 @@ include usage/Makefile.inc
 
 -include $(wildcard $(OBJS_DIR)/*.d)
 
-all: wanguardd
+all: wanguard
 
 $(shell mkdir -p $(OBJS_DIR))
 
@@ -33,7 +33,7 @@ $(OBJS_DIR)/neighbor.o: src/neighbor.cpp Makefile src/neighbor.hpp
 $(OBJS_DIR)/arp_keepalive.o: src/arp_keepalive.cpp Makefile src/arp_keepalive.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 
-wanguardd: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $(SIGNAL_OBJS) $(UCI_OBJS) $(COMMON_OBJS) $(USAGE_OBJS)
+wanguard: $(APP_OBJS) $(JSON_OBJS) $(UBUS_OBJS) $(LOGGER_OBJS) $(SYSLOG_OBJS) $(SIGNAL_OBJS) $(UCI_OBJS) $(COMMON_OBJS) $(USAGE_OBJS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(LIBS) -o $@
 
 $(OBJS_DIR)/diagnosis-test: tests/diagnosis.cpp src/diagnosis.hpp
@@ -93,5 +93,5 @@ test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-te
 	$(OBJS_DIR)/config-bootstrap-test
 
 clean:
-	rm -rf $(OBJS_DIR) wanguardd
+	rm -rf $(OBJS_DIR) wanguard
 .PHONY: all clean test test-arp-keepalive test-migration test-luci

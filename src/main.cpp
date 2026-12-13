@@ -65,7 +65,7 @@ int main(int argc,char** argv) {
 
     const auto process_started=std::chrono::steady_clock::now();
     const auto process_wall_started=std::time(nullptr);
-    logger::prefix="wanguardd";
+    logger::prefix="wanguard";
     std::unique_ptr<Monitor> monitor;
     try {
         daemon_signals.install();

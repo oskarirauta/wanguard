@@ -110,7 +110,7 @@ Finally, stop and restart the daemon:
 
 ```sh
 /etc/init.d/wanguard stop
-logread -e wanguardd
+logread -e wanguard
 /etc/init.d/wanguard start
 ```
 
