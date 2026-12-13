@@ -1,6 +1,6 @@
-# Wanguard architecture
+# WanGuard architecture
 
-Wanguard is an OpenWrt WAN health monitor. It separates observations, diagnosis,
+WanGuard is an OpenWrt WAN health monitor. It separates observations, diagnosis,
 recovery policy, and presentation so that monitoring can run with every recovery
 action disabled.
 
@@ -10,7 +10,7 @@ action disabled.
 - At process startup it records wall-clock start time and waits through the
   configured soft-start grace (120 seconds by default) before requesting WAN
   status or sending probes. This lets OpenWrt establish the link without
-  Wanguard probe or recovery traffic competing during boot. Set the UCI value
+  WanGuard probe or recovery traffic competing during boot. Set the UCI value
   to zero to disable the delay.
 - The soft-start timer and coverage accounting use `steady_clock`; wall-clock
   changes do not affect the grace period. Status and ubus remain available
@@ -37,7 +37,7 @@ action disabled.
   at most the configured action, then verify. The default action is `none`.
   Network-interface restart and device reboot require explicit configuration.
   The attempt budget applies per outage and resets after confirmed recovery.
-  Wanguard sends `up` even if `down` was not acknowledged, and retries an
+  WanGuard sends `up` even if `down` was not acknowledged, and retries an
   unacknowledged `up` once. Shutdown blocks new probes and recovery actions
   and lets an ongoing interface restart finish its bounded cleanup.
   Verification uses only fresh probes after `up` and waits for the success
@@ -153,7 +153,7 @@ coefficient of variation is at most 10%. The check interval is included because
 it limits timing precision. This is a timing observation, not a root-cause
 claim, and the summary resets with the daemon session.
 
-Wanguard intentionally diagnoses the IPv4 WAN path only. Probe target lists
+WanGuard intentionally diagnoses the IPv4 WAN path only. Probe target lists
 are capped, IPv4 addresses and DNS names are validated in-process, and each
 result records its target, method, success, and elapsed milliseconds. IPv6 state
 does not affect the outage classification.

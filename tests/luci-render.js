@@ -88,4 +88,4 @@ assert(activePill.attrs.class.indexOf('wanguard-arp-on') !== -1);
 assert(activePill.children[1].children === 'ACTIVE');
 assert(moduleValue.styles().indexOf('wanguard-overview-hero') !== -1, 'hero card styles must be present');
 assert(moduleValue.styles().indexOf('wanguard-arp-pill') !== -1, 'ARP pill styles must be present');
-console.log('Wanguard DOM fixtures passed (availability, diagnostics, complete and truncated ARP cycles).');
+console.log('WanGuard DOM fixtures passed (availability, diagnostics, complete and truncated ARP cycles).');

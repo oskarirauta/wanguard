@@ -85,5 +85,5 @@ function onlineStatus() {
   assert(textOf(active).includes('Active outage:'), 'active outage surfaces as a card alert');
   const down = resource.render([null, { events: [] }]);
   assert(textOf(down).includes('Daemon unavailable'), 'missing daemon still renders a fallback row');
-  console.log('Wanguard overview hero passed: card-only summary, coarse uptime, exact availability, ARP pill.');
+  console.log('WanGuard overview hero passed: card-only summary, coarse uptime, exact availability, ARP pill.');
 })().catch(error => { console.error(error); process.exit(1); });

@@ -108,7 +108,7 @@ function textOf(root) {
   assert(textOf(eventList).includes('Startup grace period: 12 s'),'simple monitoring-start event includes its grace period inline');
   assert(!expandable.some(n=>textOf(n).includes('Monitoring started')), 'simple startup events have no disclosure arrow/details');
   assert(!textOf(eventList).includes('1796701930'),'Unix timestamps stay out of human-readable event text');
-  assert(String(eventsTab.children[0].attrs.class).includes('wanguard-ui'),'Events tab provides the scope required by production Wanguard CSS');
+  assert(String(eventsTab.children[0].attrs.class).includes('wanguard-ui'),'Events tab provides the scope required by production WanGuard CSS');
   const settingsTab=rendered.children.find(tab=>String(tab.attrs['data-tab-title'])==='Settings');
   assert(String(settingsTab.attrs.class).includes('wanguard-ui'),'Settings tab provides the scope required by the Local alert separator styles');
   assert.strictEqual(walk(eventList,n=>n.attrs&&n.attrs.class==='wanguard-event-disclosure-icon').length,1,'only events with useful details receive a disclosure arrow');
@@ -221,7 +221,7 @@ function textOf(root) {
   assert.strictEqual(walk(pausedTab,n=>n.tag==='button'&&textOf(n)==='Pause monitoring'&&n.disabled).length,0,'operational pause form is hidden while paused');
   assert(walk(pausedTab,n=>n.tag==='button'&&textOf(n)==='Start new session')[0].attrs.style.includes('display:none'),'starting a session is hidden during an active pause');
   const pausedHistory=walk(pausedTab,n=>n.attrs&&String(n.attrs.class||'').includes('wanguard-history-controls'))[0];
-  assert(pausedHistory&&textOf(pausedHistory).includes('Reset all deletes Wanguard history')&&!textOf(pausedHistory).includes('Start new session keeps previous history'),'paused history help describes only the visible Reset action');
+  assert(pausedHistory&&textOf(pausedHistory).includes('Reset all deletes WanGuard history')&&!textOf(pausedHistory).includes('Start new session keeps previous history'),'paused history help describes only the visible Reset action');
   assert(String(pausedHistory.attrs.class).includes('wanguard-history-controls-paused'),'paused history group does not leave a second separator under the hidden pause form');
   assert(wanguardUI.styles().includes('.wanguard-history-controls-paused{border-top:0;padding-top:0}'),'paused history group removes its redundant top divider');
   const disabledStatus=Object.assign({},liveStatus,{monitor_enabled:false,paused:false});

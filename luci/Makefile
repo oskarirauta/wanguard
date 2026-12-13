@@ -1,6 +1,6 @@
 include $(TOPDIR)/rules.mk
 
-LUCI_TITLE:=Wanguard WAN Monitor
+LUCI_TITLE:=WanGuard
 LUCI_DEPENDS:=+wanguard
 LUCI_PKGARCH:=all
 

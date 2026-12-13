@@ -1,8 +1,8 @@
-# Wanguard operations and maintenance
+# WanGuard operations and maintenance
 
 ## Versioning and releases
 
-Wanguard remains in beta throughout the `0.9.x` series; the patch component may
+WanGuard remains in beta throughout the `0.9.x` series; the patch component may
 increase beyond 9 (for example, `0.9.11` or `0.9.20`). Do not promote the
 project to `1.0.0` unless the project owner explicitly approves that release.
 Release archives must identify an exact source revision and exclude local
@@ -12,7 +12,7 @@ The approved interface and monitoring structure are entering long-term beta
 monitoring. Prefer fixes for reproducible field issues over structural
 redesign; this does not declare production readiness.
 
-Wanguard is an OpenWrt WAN monitor. It gathers evidence from netifd, Linux
+WanGuard is an OpenWrt WAN monitor. It gathers evidence from netifd, Linux
 network interfaces, rtnetlink, native ICMP, and native UDP DNS probes. The
 daemon owns the monitoring state; LuCI displays that state and edits UCI
 configuration through OpenWrt's normal configuration system.
@@ -76,7 +76,7 @@ use its ubus `reload` method or restart that process after editing UCI.
 | `arp_keepalive.keepalive.log_max_bytes` | Maximum ARP log size, bytes | `131072` |
 | `arp_keepalive.keepalive.slow_threshold_ms` | RTT reported as slow, milliseconds | `250` |
 
-On a successful reload, Wanguard applies the new configuration as a unit.
+On a successful reload, WanGuard applies the new configuration as a unit.
 An invalid or unreadable configuration leaves the previous settings active
 and the ubus `reload` reply includes `ok: false` and an error message.
 Changing the logical WAN interface clears its previous diagnostic evidence.
@@ -93,9 +93,9 @@ the current budget usage and `recovery_attempts_total` reports the session
 total. WAN restart verification allows time for DHCP and uses fresh
 measurements after the interface comes back up.
 
-With `action 'reboot'`, Wanguard creates `/etc/wanguard-reboot.pending` before
+With `action 'reboot'`, WanGuard creates `/etc/wanguard-reboot.pending` before
 requesting a reboot. Any existing marker blocks another automatic reboot
-until Wanguard confirms a healthy connection, even if the previous reboot
+until WanGuard confirms a healthy connection, even if the previous reboot
 request was not acknowledged. If the daemon cannot safely create the marker,
 it blocks the automatic reboot and logs a warning. The marker needs writable
 storage under `/etc` that survives a reboot.
@@ -103,7 +103,7 @@ storage under `/etc` that survives a reboot.
 ### Boot bounce and forced bounce
 
 `boot_bounce` helps routers whose WAN join stalls after a reboot: once the
-configured delay has passed since the daemon started, Wanguard takes the WAN
+configured delay has passed since the daemon started, WanGuard takes the WAN
 interface down and back up while conclusive measurements still report lost
 connectivity. The same delay separates repeated attempts, the attempt counter
 resets on a healthy measurement, and no further automatic bounces run after
@@ -138,7 +138,7 @@ timing to be compared with keepalive-active periods; timing correlation alone
 does not prove that keepalive caused recovery. `arp_log` provides bounded
 per-query records when configured.
 
-Each activity period begins with a broadcast request. Wanguard learns the
+Each activity period begins with a broadcast request. WanGuard learns the
 gateway MAC only from a validated reply during that period, then sends unicast
 requests with the learned MAC in both Ethernet and ARP target fields. A unicast
 timeout clears the learned peer so discovery resumes with broadcast. The
@@ -175,7 +175,7 @@ The ubus `history` method returns the persistent records plus current-session
 events, deduplicated. It remains bounded by the persistent file limit and the
 in-memory session limit. Diagnostic outage start and recovery records are
 persisted alongside the existing significant events. The periodicity sample
-window is bounded to 32 outage starts; with three events Wanguard can report a
+window is bounded to 32 outage starts; with three events WanGuard can report a
 preliminary pattern, while five events are still required for a confirmed
 regular/irregular assessment. Set the path back to an empty string and reload to
 disable persistence; the existing file is left in place for the administrator
@@ -224,7 +224,7 @@ and interval samples remain bounded and report their retention limits.
 `start_session` begins a new separately counted monitoring period without
 deleting older evidence. Up to 32 completed session summaries, including
 coverage, outage, periodicity and ARP totals, are retained in the persistent
-snapshot when persistence is enabled. `reset_history` clears known Wanguard
+snapshot when persistence is enabled. `reset_history` clears known WanGuard
 events and statistics and begins a new session while preserving UCI settings
 and actual keepalive activity. Both actions reject an in-progress measurement;
 Reset all also drains the bounded ARP log writer before deleting its configured
@@ -240,7 +240,7 @@ sessions.
 
 ## How diagnoses work
 
-Wanguard keeps measurement availability separate from measurement success. A
+WanGuard keeps measurement availability separate from measurement success. A
 probe that cannot run is inconclusive evidence, not a failed network path.
 Carrier, interface state, IPv4 address, and default route are obtained from
 sysfs/netifd. Gateway neighbor state comes from rtnetlink. ICMP and DNS checks
@@ -293,7 +293,7 @@ status` (substitute the configured interface name). Check the reported
 status` and distinguish `available:false` from `success:false` in each probe.
 The route must be reported by netifd for the selected logical interface; a
 route that exists elsewhere in the kernel table is not necessarily the WAN
-route that Wanguard should use.
+route that WanGuard should use.
 
 ### Configuration changes do not appear
 
@@ -321,7 +321,7 @@ The standalone build needs C++20 and OpenWrt development headers/libraries for
 `libubus`, `libubox`, and `blobmsg_json`. The OpenWrt package recipe declares
 the runtime package dependencies, including `libstdcpp`, and preserves
 `/etc/config/wanguard` on package upgrades. OpenWrt supplies `libgcc` through
-its default `libc` dependency. Wanguard uses the repository's C++ libraries
+its default `libc` dependency. WanGuard uses the repository's C++ libraries
 through their `Makefile.inc` files.
 
 ```sh

@@ -132,7 +132,7 @@ function arpPill(status) {
 }
 
 return baseclass.extend({
-	title: _('Wanguard'),
+	title: _('WanGuard'),
 
 	load: function() {
 		return Promise.all([

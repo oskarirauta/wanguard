@@ -1,8 +1,8 @@
 [![License:MIT](https://img.shields.io/badge/License-MIT-blue?style=plastic)](LICENSE) [![CI build](https://img.shields.io/github/actions/workflow/status/oskarirauta/wanguard/build.yml?style=plastic&label=build)](https://github.com/oskarirauta/wanguard/actions/workflows/build.yml)
 
-# Wanguard
+# WanGuard
 
-Wanguard is an OpenWrt C++ WAN monitor with a ubus API and LuCI application.
+WanGuard is an OpenWrt C++ WAN monitor with a ubus API and LuCI application.
 It distinguishes WAN interface state, IPv4 assignment, upstream reachability,
 DNS resolution, and the kernel's IPv4 neighbor state for the configured gateway.
 Neighbor information is diagnostic evidence only and never triggers recovery
@@ -61,7 +61,7 @@ make
 The standalone build needs OpenWrt development headers/libraries for `libubus`,
 `libubox`, and `blobmsg_json`. It does not shell out to `curl`, `ping`,
 `nslookup`, or `timeout`: ICMP, DNS, and gateway-neighbor queries use native
-Linux sockets and rtnetlink inside Wanguard.
+Linux sockets and rtnetlink inside WanGuard.
 The files under `package/` and `luci/` are OpenWrt
 package recipes; register those recipe directories in an OpenWrt build tree and
 build `wanguard` and `luci-app-wanguard` through its package menu.
@@ -69,7 +69,7 @@ build `wanguard` and `luci-app-wanguard` through its package menu.
 The OpenWrt package depends on `libubus`, `libubox`, and `libblobmsg-json`.
 The UCI parser is included from `uci_cpp`; there is no runtime `libuci`
 dependency. The current `netlink_cpp` submodule provides rtnetlink operations
-but no ICMP API, so Wanguard implements ICMP and UDP DNS probes itself using
+but no ICMP API, so WanGuard implements ICMP and UDP DNS probes itself using
 Linux/POSIX sockets. The optional speaker alarm uses the kernel console ioctl
 and requires PC speaker support in the router kernel.
 
