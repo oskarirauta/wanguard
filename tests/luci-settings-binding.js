@@ -157,6 +157,7 @@ function textOf(root) {
   assert((await periodNoteText(299)).includes('4 min 59 s'),'durations under five minutes keep seconds');
   assert(!(await periodNoteText(301)).includes(' 1 s'),'durations over five minutes omit seconds');
   partialStatus.statistics_windows['24h'].actual_tracking_seconds=1439;
+  assert(!textOf(partialStatusTab).includes('23 min 20 s'),'measured time omits seconds like other long monitoring spans');
   partialStatus.statistics_windows['24h'].window_fully_available=true;
   const fullRender=await resource.render([null,partialStatus,{events:[]},{records:[]}]);
   const fullTab=fullRender.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');

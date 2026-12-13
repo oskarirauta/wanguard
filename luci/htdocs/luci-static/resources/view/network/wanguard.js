@@ -438,7 +438,7 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		wanguardUI.kpi(_('Total downtime'), selected.confirmed_downtime_seconds == null ? _('Unknown') : durationText(selected.confirmed_downtime_seconds)),
 		wanguardUI.kpi(_('Monitoring duration'), coarseDurationText(selected.actual_tracking_seconds)),
 		wanguardUI.kpi(_('Measurement coverage'), percentText(selected.measurement_coverage_percent)),
-		wanguardUI.kpi(_('Measured time'), durationText(selected.known_state_seconds))
+		wanguardUI.kpi(_('Measured time'), coarseDurationText(selected.known_state_seconds))
 	]) : null;
 	var periodNoteLines = [];
 	if (selectedHasMeasurements) {
