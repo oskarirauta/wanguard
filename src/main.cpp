@@ -73,6 +73,7 @@ int main(int argc,char** argv) {
         monitor=std::make_unique<Monitor>(process_started,process_wall_started,received_signal);
         bus->add_object("wanguard", {
             { .name="status", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->status(); } },
+            { .name="snapshots", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->snapshots_data(); } },
             { .name="history", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r["events"]=monitor->history(); } },
             { .name="arp_log", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->arp_log(); } },
             { .name="start_session", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ std::string error; const bool ok=monitor->start_session(error); r["ok"]=ok; if(!ok) r["error"]=error; } },

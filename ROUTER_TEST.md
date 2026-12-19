@@ -100,6 +100,18 @@ Expect the pause start and end events to include the reason, duration, and
 whether it ended manually or automatically. A pause must not count as available
 connectivity or confirmed downtime.
 
+## Incident snapshots
+
+Use a local console during a naturally occurring incident or an isolated test
+network with recovery disabled. Run `ubus call wanguard snapshots` during the
+failure and again after connectivity returns. Check that the original
+`failure.at_ms` stays fixed and that `recovery` appears after a conclusive
+healthy sample. Compare resolver addresses against `/etc/resolv.conf`,
+rule priorities against `ip -4 rule show` and gateway tables against
+`ip -4 route show table all`. Check any reported drops against the WAN
+device counters. A missing resolver or conntrack entry must not stop monitoring.
+Do not reset existing history to run this test.
+
 ## LuCI and service lifecycle
 
 Open **Network → WAN connection monitor** in LuCI. Confirm that the diagnosis,

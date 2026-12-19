@@ -417,6 +417,7 @@ bool Monitor::reload(std::string& error) {
 		outage_statistics.mark_unknown();
 		evidence_outage_id=0;
 		if(changed_interface) {
+			diagnostics = {};
 			last_gateway={};
 			connectivity_lifecycle.change_interface();
 			// Keep already observed incidents when the selected WAN interface changes.
@@ -748,7 +749,7 @@ bool Monitor::shutdown_ready() const {
 	return phase!=RecoveryPhase::requesting_down && phase!=RecoveryPhase::waiting_up && phase!=RecoveryPhase::requesting_up;
 }
 Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg,
-		const GatewayNeighborTarget& last_gateway) {
+		const GatewayNeighborTarget& last_gateway, snapshots::Phase previous) {
 	ProbeSnapshot out; JSON s; DiagnosisFacts f;
 	s["sources"]["interface"]="ubus: network.interface."+cfg.wan+" status";
 	s["sources"]["carrier"]="sysfs: /sys/class/net/<l3_device>/carrier";
@@ -828,6 +829,13 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg,
 	s["ping_tests"]=ping_tests; s["dns_tests"]=dns_tests;
 	Diagnosis result=classify_wan(f);
 	out.diagnosis=result; out.checks=s;
+	if (snapshots::phase(result, previous) != previous) {
+		try {
+			out.diagnostic_sample = snapshots::capture(cfg.wan, device, result, s);
+		} catch (const std::exception&) {
+			out.diagnostic_sample["capture_failed"] = true;
+		}
+	}
 	out.rx_bytes=counter(device,"rx_bytes"); out.tx_bytes=counter(device,"tx_bytes");
 	return out;
 }
@@ -929,6 +937,7 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		have_previous_counters=false; rx_bps=0; tx_bps=0;
 	}
 	JSON s=result.checks; s["rx_bps"]=rx_bps; s["tx_bps"]=tx_bps; checks=s;
+	diagnostics.observe(snapshots::phase(result.diagnosis, diagnostics.state()), result.diagnostic_sample);
 	JSON original_diagnosis; original_diagnosis["diagnosis"]=diagnosis;
 	original_diagnosis["reason"]=diagnosis_reason; original_diagnosis["confidence"]=diagnosis_confidence;
 	original_diagnosis["checks"]=checks;
@@ -1227,7 +1236,8 @@ void Monitor::tick() {
 			auto promise=std::make_shared<std::promise<ProbeSnapshot>>();
 			worker=promise->get_future(); worker_active=true; worker_generation=generation;
 			const auto target=last_gateway;
-			try { std::thread([promise,status,config,target]() { try { promise->set_value(collect(status,config,target)); } catch(...) { promise->set_exception(std::current_exception()); } }).detach(); }
+			const auto previous=diagnostics.state();
+			try { std::thread([promise,status,config,target,previous]() { try { promise->set_value(collect(status,config,target,previous)); } catch(...) { promise->set_exception(std::current_exception()); } }).detach(); }
 			catch(const std::exception& e) { worker_active=false; ProbeSnapshot failed; failed.diagnosis={"probe_worker_failed",e.what(),false,false,false}; apply(failed); }
 		});
 	}
@@ -1611,6 +1621,7 @@ bool Monitor::reset_history(std::string& error) {
 	const auto wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	const bool was_active = outage_statistics.active();
 	const std::string active_diagnosis = diagnosis;
+	diagnostics = {};
 	events.clear(); periodicity_samples.clear(); historical_sessions = JSON(std::vector<JSON>{}); persisted_arp_activity_periods = JSON(std::vector<JSON>{});
 	outage_statistics = OutageStatistics{}; evidence_outage_id=0; connectivity_lifecycle = ConnectionLifecycle{};
 	persistent_state = JSON(); persistent_history_warning = false; persistent_state_warning = false;

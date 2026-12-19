@@ -47,6 +47,25 @@ rates, ARP keepalive, and bounded recovery policy. Validate target-specific
 ubus behavior, speaker support, and LuCI presentation before enabling automatic
 recovery on a live router.
 
+## Local incident diagnostics
+
+Run `ubus call wanguard snapshots` locally during an incident or after recovery.
+The most recent episode stays in memory until the next failure, a WAN interface
+change, a history reset or daemon exit. An empty object means no sample yet.
+The first conclusive WAN or DNS failure is saved as `failure` before automatic
+ARP or recovery actions. A switch between WAN loss and DNS degradation updates
+`change`. The first conclusive sample clear of both conditions adds `recovery`.
+These samples are independent of alert thresholds. Inconclusive probes leave
+the pair untouched. Timestamps are Unix milliseconds.
+
+Compare gateway neighbor state, netifd routes, probe results, resolver nameservers,
+kernel IPv4 rules and default routes, and conntrack count versus maximum. Compare
+cumulative error and drop counters only for the same device and ifindex.
+Missing counters are unavailable. A routing dump with `complete=false` may be
+partial. Rule entries show selected fields only. Resolver addresses describe
+system configuration, while DNS probes target the configured test servers.
+The method is for local operators. Redact network details before sharing output.
+
 ## Build
 
 The standalone Makefile uses the repository's C++ submodules. Clone recursively
@@ -91,6 +110,7 @@ actions are `none`, `ifdown_ifup`, and `reboot`. The daemon exposes:
 ```sh
 ubus call wanguard status
 ubus call wanguard history
+ubus call wanguard snapshots
 ubus call wanguard arp_log
 ubus call wanguard reload
 ubus call wanguard pause '{"duration":300,"reason":"WAN maintenance"}'

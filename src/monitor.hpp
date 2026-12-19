@@ -10,6 +10,7 @@
 #include "probes.hpp"
 #include "neighbor.hpp"
 #include "diagnosis.hpp"
+#include "snapshots.hpp"
 #include "recovery.hpp"
 #include "lifecycle.hpp"
 #include "startup.hpp"
@@ -24,6 +25,7 @@ public:
     void tick();
     JSON status() const;
     JSON history() const;
+    JSON snapshots_data() const { return diagnostics.read(); }
     JSON arp_log() const;
     bool start_session(std::string& error);
     bool reset_history(std::string& error);
@@ -52,7 +54,9 @@ private:
         int arp_keepalive_interval = 1, arp_keepalive_requests_per_cycle = 1, arp_keepalive_hold = 1800;
         int arp_keepalive_log_bytes = 131072, arp_keepalive_slow_ms = 250;
     } cfg;
+    snapshots::History diagnostics;
     struct ProbeSnapshot {
+        JSON diagnostic_sample;
         Diagnosis diagnosis;
         JSON checks;
         GatewayNeighborTarget gateway_target;
@@ -60,7 +64,7 @@ private:
         bool ubus_ok = true;
     };
     static ProbeSnapshot collect(const JSON& wan_status, const Config& config,
-        const GatewayNeighborTarget& last_gateway);
+        const GatewayNeighborTarget& last_gateway, snapshots::Phase previous);
     void observe_outage_neighbor(const JSON& neighbor, bool at_outage_start = false);
     void observe_outage_probes(const JSON& snapshot, OutageTransition transition);
     void update_arp_from_status(const JSON& wan_status, bool trigger, const JSON& original);
