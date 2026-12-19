@@ -781,12 +781,21 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg) {
 		}
 		f.external_dns_set_complete=servers_count>0 && all_servers_available;
 	}
+	if(!gateway.empty()) last_known_gateway=gateway;
+	if(!device.empty()) last_known_device=device;
 	NeighborResult neighbor;
+	std::string neighbor_gateway=gateway, neighbor_device=device;
+	bool neighbor_fallback=false;
 	if(f.gateway_configured && !device.empty() && (!f.carrier_known || f.carrier) && f.interface_up && f.has_ipv4 && f.has_default_route)
 		neighbor=query_ipv4_neighbor(gateway,device);
+	else if(!last_known_gateway.empty() && !last_known_device.empty()) {
+		neighbor_gateway=last_known_gateway; neighbor_device=last_known_device; neighbor_fallback=true;
+		neighbor=query_ipv4_neighbor(neighbor_gateway,neighbor_device);
+	}
 	else neighbor.state_name="not_applicable";
 	JSON neighbor_json; neighbor_json["available"]=neighbor.available; neighbor_json["found"]=neighbor.found;
 	neighbor_json["state"]=neighbor.state_name; neighbor_json["state_bits"]=neighbor.state;
+	if(neighbor_fallback) { neighbor_json["gateway"]=neighbor_gateway; neighbor_json["last_known_gateway"]=true; }
 	if(!neighbor.mac.empty()) neighbor_json["mac"]=neighbor.mac;
 	if(neighbor.error_code) { neighbor_json["error_code"]=neighbor.error_code; neighbor_json["error"]=std::strerror(neighbor.error_code); }
 	s["gateway_neighbor"]=neighbor_json;
@@ -1121,7 +1130,7 @@ void Monitor::tick() {
 			}
 			auto promise=std::make_shared<std::promise<ProbeSnapshot>>();
 			worker=promise->get_future(); worker_active=true; worker_generation=generation;
-			try { std::thread([promise,status,config]() { try { promise->set_value(Monitor::collect(status,config)); } catch(...) { promise->set_exception(std::current_exception()); } }).detach(); }
+			try { std::thread([this,promise,status,config]() { try { promise->set_value(collect(status,config)); } catch(...) { promise->set_exception(std::current_exception()); } }).detach(); }
 			catch(const std::exception& e) { worker_active=false; ProbeSnapshot failed; failed.diagnosis={"probe_worker_failed",e.what(),false,false,false}; apply(failed); }
 		});
 	}

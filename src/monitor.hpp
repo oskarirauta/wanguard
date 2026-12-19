@@ -57,7 +57,7 @@ private:
         uint64_t rx_bytes = 0, tx_bytes = 0;
         bool ubus_ok = true;
     };
-    static ProbeSnapshot collect(const JSON& wan_status, const Config& config);
+    ProbeSnapshot collect(const JSON& wan_status, const Config& config);
     void update_arp_from_status(const JSON& wan_status, bool trigger, const JSON& original);
     const volatile std::sig_atomic_t& stop_signal;
     void complete_down(bool ok);
@@ -122,6 +122,7 @@ private:
     std::string previous_diagnosis = "starting";
     uint64_t previous_rx_bytes = 0, previous_tx_bytes = 0;
     std::string previous_device;
+    std::string last_known_gateway, last_known_device;
     bool have_previous_counters = false;
     bool worker_active = false, status_pending = false;
     bool first_check_completed = false;
