@@ -8,6 +8,7 @@
 #include <future>
 #include "json.hpp"
 #include "probes.hpp"
+#include "neighbor.hpp"
 #include "diagnosis.hpp"
 #include "recovery.hpp"
 #include "lifecycle.hpp"
@@ -54,10 +55,14 @@ private:
     struct ProbeSnapshot {
         Diagnosis diagnosis;
         JSON checks;
+        GatewayNeighborTarget gateway_target;
         uint64_t rx_bytes = 0, tx_bytes = 0;
         bool ubus_ok = true;
     };
-    ProbeSnapshot collect(const JSON& wan_status, const Config& config);
+    static ProbeSnapshot collect(const JSON& wan_status, const Config& config,
+        const GatewayNeighborTarget& last_gateway);
+    void observe_outage_neighbor(const JSON& neighbor, bool at_outage_start = false);
+    void observe_outage_probes(const JSON& snapshot, OutageTransition transition);
     void update_arp_from_status(const JSON& wan_status, bool trigger, const JSON& original);
     const volatile std::sig_atomic_t& stop_signal;
     void complete_down(bool ok);
@@ -122,7 +127,12 @@ private:
     std::string previous_diagnosis = "starting";
     uint64_t previous_rx_bytes = 0, previous_tx_bytes = 0;
     std::string previous_device;
-    std::string last_known_gateway, last_known_device;
+    GatewayNeighborTarget last_gateway, outage_neighbor_target;
+    NeighborUpdates neighbor_updates;
+    std::uint64_t evidence_outage_id = 0;
+    std::int64_t last_neighbor_sample_ms = 0;
+    bool neighbor_loss_observed = false, neighbor_return_observed = false;
+    bool external_icmp_observed = false, external_dns_observed = false;
     bool have_previous_counters = false;
     bool worker_active = false, status_pending = false;
     bool first_check_completed = false;
