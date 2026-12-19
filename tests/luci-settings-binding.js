@@ -267,6 +267,50 @@ function textOf(root) {
   const arpContextNote=walk(scopedAnalysis,n=>n.tag==='p'&&textOf(n).includes('Outage starts are counted'))[0];
   assert(arpContextNote&&!textOf(arpContextNote).trim().startsWith('*'),'ARP context footnote has no redundant leading asterisk');
 
+  const started=1796702200000, outageId=1796702200000000;
+  const missing={available:true,found:false,state:'missing',gateway:'192.0.2.1',device:'eth0',last_known_gateway:true,observed_at_ms:started};
+  const neighborReturned=Object.assign({},missing,{found:true,state:'REACHABLE',mac:'02:00:00:00:00:01',observed_at_ms:started+4000});
+  const outageEvent=(type, time, detail, observations)=>({
+    type, time:String(time/1000), detail:JSON.stringify(Object.assign({outage_id:outageId},detail)), observations
+  });
+  const evidenceEvents=[
+    outageEvent('diagnostic_outage_started',started,{},{
+      gateway_neighbor:missing,upstream_reachable:false,upstream_probe_available:false,ping_tests:[],
+      external_dns_resolves:false,external_dns_probe_available:false,dns_tests:[]
+    }),
+    outageEvent('diagnostic_outage_observation',started+4000,{
+      stage:'neighbor_returned',observed_at_ms:started+4000,neighbor:neighborReturned
+    }),
+    outageEvent('diagnostic_outage_recovered',started+8000,{},{}),
+    outageEvent('diagnostic_outage_observation',started+14000,{
+      stage:'external_dns_reply',observed_at_ms:started+14000,target:'192.0.2.53'
+    }),
+    outageEvent('diagnostic_outage_observation',started+8000,{
+      stage:'external_icmp_reply',observed_at_ms:started+7000,target:'198.51.100.10'
+    }),
+    outageEvent('diagnostic_outage_observation',started+16000,{
+      outage_id:outageId+1,stage:'external_dns_reply',observed_at_ms:started+16000,target:'192.0.2.99'
+    })
+  ];
+  const evidenceStatus=Object.assign({},scopedStatus,{
+    checks:{gateway_neighbor:missing},
+    diagnostic_outages:{recent_incidents:[{
+      id:outageId,started_at_ms:started,ended_at_ms:started+8000,recovered:true,observed_duration_seconds:8,diagnosis:'interface_down'
+    }]}
+  });
+  const evidenceView=await resource.render([null,evidenceStatus,{events:evidenceEvents},{records:[]}]);
+  const evidenceTab=evidenceView.children.find(tab=>String(tab.attrs['data-tab-title'])==='Status');
+  walk(evidenceTab,n=>n.tag==='button'&&textOf(n)==='Copy operator report')[0].attrs.click();
+  const outageReport=lastTextarea.value;
+  const neighborLine=outageReport.indexOf('Gateway neighbor entry observed again');
+  const icmpLine=outageReport.indexOf('First external ICMP reply observed');
+  const dnsLine=outageReport.indexOf('First external DNS reply observed');
+  assert(neighborLine>=0&&neighborLine<icmpLine&&icmpLine<dnsLine,'operator report orders the observations by measurement time');
+  assert(outageReport.includes('No neighbor entry · 192.0.2.1 · eth0 · Last-known gateway'));
+  assert(outageReport.includes('external DNS not measured')&&!outageReport.includes('external DNS failed'));
+  assert(outageReport.includes('10 s after the gateway neighbor entry was observed again')&&!outageReport.includes('192.0.2.99'));
+  assert(textOf(evidenceTab).includes('First external DNS reply observed')&&textOf(evidenceTab).includes('Last-known gateway'));
+
   const selectedWindowValues={
     '1h':{passive:473,active:1011},'12h':{passive:473,active:1011},
     '24h':{passive:473,active:1011},'7d':{passive:473,active:1011},

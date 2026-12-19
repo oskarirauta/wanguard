@@ -92,10 +92,16 @@ state-change events copy that check snapshot into history. Current checks are:
 | Interface/address | `network.interface.<name> status` via ubus | Down interface or missing IPv4 address is a connectivity failure. |
 | Default route | IPv4 default route in that netifd status | A `0.0.0.0` target with mask `0` or `0.0.0.0` is the default route. An available route list with no default is a connectivity failure; a missing/unusable route list is inconclusive. |
 | Gateway | Native ICMP echo to the netifd-reported next hop | A non-response is recorded without attributing its cause. |
-| Gateway neighbor | Kernel rtnetlink neighbor dump for the configured next hop and L3 device | `FAILED`/`INCOMPLETE` are recorded as link-layer evidence; `STALE` is not treated as failure. This never independently triggers recovery. |
+| Gateway neighbor | Kernel rtnetlink snapshots and notifications for the current or last-known IPv4 gateway and L3 device | `missing` means the table has no matching entry, `FAILED` means validation failed, and `STALE` is a cached entry. Neighbor observations never independently trigger recovery. |
 | Upstream | Native ICMP echoes to configured IPv4 targets, bound to the reported layer-3 device | One reachable target is sufficient for ICMP reachability. |
 | Router DNS | Native UDP DNS query through the configured local resolver | Diagnoses the router's local DNS path. |
 | External DNS | Native UDP DNS query to configured IPv4 servers, bound to the WAN device | Tests DNS without depending on the local resolver cache. |
+
+The outage timeline in LuCI and the operator report relates observed neighbor
+loss and reappearance to the first successful external ICMP and DNS tests.
+Neighbor notifications are read independently of the probe schedule. ICMP and
+DNS timestamps describe the first observed successes at the configured probe
+cadence, with additional delays possible from probe timeouts.
 
 Link/interface/address/route failure or simultaneous failure of upstream ICMP
 and all external DNS probes is a connectivity outage. If DNS succeeds while

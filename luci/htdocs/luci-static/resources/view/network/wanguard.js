@@ -181,6 +181,7 @@ function eventLabel(type, reason) {
 	var labels = {
 		diagnostic_outage_started: _('Confirmed connectivity outage'),
 		diagnostic_outage_recovered: _('Connection recovered'),
+		diagnostic_outage_observation: _('Outage observation'),
 		outage_started: _('Outage response started'),
 		outage_recovered: _('Outage response completed'),
 		connectivity_lost: _('Connectivity loss threshold reached'),
@@ -279,6 +280,76 @@ function parseEventDetail(value) {
 	return result;
 }
 
+function neighborText(neighbor, fallback) {
+	var state = neighbor.state === 'not_applicable' ? _('Not applicable') :
+		neighbor.available === false ? _('Measurement unavailable') :
+		neighbor.state === 'missing' ? _('No neighbor entry') : neighbor.state || _('Unknown');
+	var address = neighbor.gateway || (fallback || {}).gateway;
+	var device = neighbor.device || (fallback || {}).l3_device;
+	return [state, address, device, neighbor.mac, neighbor.last_known_gateway && _('Last-known gateway'), neighbor.error].filter(Boolean).join(' · ');
+}
+
+function outageObservationText(detail) {
+	var labels = {
+		neighbor_unresolved: _('Gateway neighbor unresolved'),
+		neighbor_returned: _('Gateway neighbor entry observed again'),
+		external_icmp_reply: _('First external ICMP reply observed'),
+		external_dns_reply: _('First external DNS reply observed')
+	};
+	return [labels[detail.stage], detail.neighbor && neighborText(detail.neighbor), detail.target, detail.device].filter(Boolean).join(' · ');
+}
+
+function outageEvidence(event) {
+	var c = event.observations || {}, checks = [];
+	function addProbe(label, success, available, probes, method) {
+		if (c[success] == null) return;
+		var result = c[success] ? _('responded') : c[available] ? _('failed') :
+			Array.isArray(probes) && probes.some(function(p) { return p.method === method && p.target; }) ?
+				_('measurement unavailable') : _('not measured');
+		checks.push(label + ' ' + result);
+	}
+	if (c.physical_carrier_known) checks.push(c.physical_carrier ? _('physical link connected') : _('physical link down'));
+	if (c.interface_up != null) checks.push(c.interface_up ? _('WAN interface up') : _('WAN interface down'));
+	if (c.has_ipv4 != null) checks.push(c.has_ipv4 ? _('IPv4 present') : _('IPv4 missing'));
+	if (c.gateway_neighbor) {
+		var neighbor = neighborText(c.gateway_neighbor, c);
+		if (c.gateway_neighbor.available && c.gateway_neighbor.observed_at_ms)
+			neighbor += ' (' + localTime(c.gateway_neighbor.observed_at_ms) + ')';
+		checks.push(_('gateway neighbor') + ' ' + neighbor);
+	}
+	else if (c.gateway) checks.push(_('gateway') + ' ' + c.gateway);
+	addProbe(_('gateway ICMP'), 'gateway_reachable', 'gateway_probe_available', c.ping_tests, 'icmp_echo_gateway');
+	addProbe(_('external ICMP'), 'upstream_reachable', 'upstream_probe_available', c.ping_tests, 'icmp_echo_upstream');
+	addProbe(_('local DNS'), 'local_dns_resolves', 'local_dns_probe_available', c.dns_tests, 'dns_local');
+	addProbe(_('external DNS'), 'external_dns_resolves', 'external_dns_probe_available', c.dns_tests, 'dns_external');
+	return checks.join(' · ');
+}
+
+function outageTimeline(incident, history) {
+	var lines = [], neighborReturnedAt;
+	history.forEach(function(event) {
+		var type = event.type;
+		if (['diagnostic_outage_started', 'diagnostic_outage_recovered', 'diagnostic_outage_observation'].indexOf(type) < 0) return;
+		var detail = parseEventDetail(event.detail);
+		var started = type === 'diagnostic_outage_started';
+		var recovered = type === 'diagnostic_outage_recovered';
+		if (detail.outage_id != null ? String(detail.outage_id) !== String(incident.id) :
+			!started || Math.abs(Number(event.time || 0) * 1000 - Number(incident.started_at_ms)) >= 2000) return;
+		var observedAt = started ? incident.started_at_ms : recovered ? incident.ended_at_ms : detail.observed_at_ms;
+		if (!(observedAt > 0)) return;
+		if (detail.stage === 'neighbor_returned') neighborReturnedAt = observedAt;
+		var text = started ? [eventLabel(type), outageEvidence(event)].filter(Boolean).join(' · ') :
+			recovered ? eventLabel(type) : outageObservationText(detail);
+		lines.push({ time: observedAt, text: text, stage: detail.stage });
+	});
+	return lines.sort(function(a, b) { return a.time - b.time; }).map(function(line) {
+		var offset = line.time - neighborReturnedAt;
+		var timeFromNeighbor = line.stage === 'external_dns_reply' && offset > 0 ?
+			_(' (%s after the gateway neighbor entry was observed again)').format(durationText(offset / 1000)) : '';
+		return localTime(line.time) + ' — ' + line.text + timeFromNeighbor;
+	});
+}
+
 function eventDescription(ev) {
 	var type = ev.type || '', diagnosis = ev.diagnosis || '';
 	if (type === 'heartbeat') return diagnosis === 'healthy' ? _('Connection remains healthy.') : _('Monitoring process is healthy; connection status: %s.').format(diagnosisLabel(diagnosis));
@@ -299,6 +370,7 @@ function eventDescription(ev) {
 	if (type === 'monitor_configuration_disabled') return _('WAN monitoring disabled.');
 	if (type === 'diagnostic_outage_started') return diagnosisLabel(diagnosis) + '.';
 	if (type === 'diagnostic_outage_recovered') return _('The confirmed connectivity outage ended.');
+	if (type === 'diagnostic_outage_observation') return outageObservationText(parseEventDetail(ev.detail));
 	if (type === 'monitor_pause_started') return _('Monitoring paused as requested.');
 	if (type === 'monitor_pause_ended') return _('Monitoring resumed.');
 	if (type === 'recovery_started') return _('A configured recovery action started.');
@@ -326,6 +398,7 @@ function eventDetailFields(ev) {
 		else if (key === 'duration_seconds' || key === 'uptime_seconds') add(key === 'uptime_seconds' ? _('Monitor uptime') : _('Duration'), durationText(number));
 		else if (key === 'observed_duration_ms') add(_('Observed outage duration'), durationText(number / 1000));
 		else if (key === 'ended_at_ms') add(_('Recovered at'), localTime(number));
+		else if (key === 'observed_at_ms') add(_('Observed at'), localTime(number));
 		else if (key === 'enabled') add(_('WAN monitoring'), String(value) === 'true' ? _('Enabled') : _('Disabled'));
 		else if (key === 'recovery_action') add(_('Recovery policy'), value === 'none' ? _('Monitor only') : value === 'ifdown_ifup' ? _('Restart WAN interface') : value === 'reboot' ? _('Reboot router') : String(value));
 		else if (key === 'mode' || key === 'previous_mode' || key === 'new_mode') add(key === 'mode' ? _('Mode') : key === 'previous_mode' ? _('Previous mode') : _('New mode'), modeLabel(String(value).toLowerCase()));
@@ -419,6 +492,10 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		var started = Number(i.started_at_ms || 0), ended = Number(i.ended_at_ms || 0);
 		return (!selectedStartMs || !ended || ended >= selectedStartMs) && started <= snapshotMs;
 	}) : [];
+	var timelines = new Map(incidents.map(function(incident) {
+		return [incident, outageTimeline(incident, eventHistory || [])];
+	}));
+	function timelineFor(incident) { return timelines.get(incident) || []; }
 	var lastCheckMs=Number(status.last_check_at||0)*1000;
 	var checkInSession=!status.monitoring_session||lastCheckMs>=Number(status.monitoring_session.started_at_ms||0);
 	var currentTime = !status.last_check_available ? _('No completed measurement') : !checkInSession ? _('Previous session · %s').format(localTime(lastCheckMs)) : localTime(lastCheckMs);
@@ -579,21 +656,6 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 	if (hasArpPeriods || hasOutages) analysisRows.push(E('table', { 'class': 'table wanguard-table' }, arpComparisonRows), E('p', {'class':'cbi-value-description'}, _('Outage starts are counted from the bounded retained incident sample. Time, downtime and coverage come from persisted ARP-context coverage; correlation does not prove a causal effect.')));
 	analysisRows.push(copyControl(_('Copy operator report'), function() {
 		var selectedIncidents = incidents.slice().reverse();
-		var starts = (eventHistory || []).filter(function(e) { return e.type === 'diagnostic_outage_started'; });
-		function evidence(ev) {
-			var c = ev.observations || {};
-			var checks = [];
-			if (c.physical_carrier_known) checks.push('physical link ' + (c.physical_carrier ? 'connected' : 'down'));
-			if (c.interface_up != null) checks.push('WAN interface ' + (c.interface_up ? 'up' : 'down'));
-			if (c.has_ipv4 != null) checks.push('IPv4 ' + (c.has_ipv4 ? 'present' : 'missing'));
-			if (c.gateway) checks.push('gateway ' + c.gateway);
-			if (c.gateway_reachable != null) checks.push('gateway ICMP ' + (c.gateway_reachable ? 'reachable' : 'failed'));
-			if (c.upstream_reachable != null) checks.push('external ICMP ' + (c.upstream_reachable ? 'reachable' : 'failed'));
-			if (c.local_dns_resolves != null) checks.push('local DNS ' + (c.local_dns_resolves ? 'responded' : 'failed'));
-			if (c.external_dns_resolves != null) checks.push('external DNS ' + (c.external_dns_resolves ? 'responded' : 'failed'));
-			if (c.gateway_neighbor) checks.push('neighbor ' + (c.gateway_neighbor.state || 'unknown') + (c.gateway_neighbor.mac ? ' (' + c.gateway_neighbor.mac + ')' : ''));
-			return checks.length ? checks.join('; ') : _('No complete probe evidence retained for this outage.');
-		}
 		var periodLabel=windowLabel(selectedWindow);
 		function timestampInSelectedPeriod(timestamp) {
 			var value=Number(timestamp||0);
@@ -656,8 +718,7 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		}
 		selectedIncidents.forEach(function(i) {
 			lines.push('  ' + localTime(i.started_at_ms) + ' — ' + (i.recovered ? localTime(i.ended_at_ms) : 'recovery not observed') + '; ' + durationText(i.observed_duration_seconds) + '; ' + diagnosisLabel(i.diagnosis));
-			var startEvent = starts.find(function(e) { return String(e.detail || '').indexOf(String(i.id)) >= 0 || Math.abs(Number(e.time || 0) * 1000 - Number(i.started_at_ms || 0)) < 2000; });
-			if (startEvent) lines.push('    Observed: ' + evidence(startEvent));
+			timelineFor(i).forEach(function(line) { lines.push('    ' + line); });
 		});
 		(arp.activity_periods || []).forEach(function(p) {
 			if(periodOverlaps(p.started_at_ms,p.ended_at_ms))
@@ -682,7 +743,17 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 
 	var outageTableRows = [E('tr', {}, [E('th', {}, _('Started')), E('th', {}, _('Recovered')), E('th', {}, _('Duration')), E('th', {}, _('Diagnosis'))])];
 	incidents.forEach(function(item) {
-		outageTableRows.push(E('tr', {}, [E('td', {}, localTime(item.started_at_ms)), E('td', {}, item.recovered ? localTime(item.ended_at_ms) : _('Active / recovery not observed')), E('td', {}, durationText(item.observed_duration_seconds)), E('td', {}, (item.diagnosis || _('Unknown')).replace(/_/g, ' '))]));
+		var label = (item.diagnosis || _('Unknown')).replace(/_/g, ' ');
+		var timeline = timelineFor(item);
+		var details = timeline.length ? E('details', {}, [
+			E('summary', {}, label), E('ul', {}, timeline.map(function(line) { return E('li', {}, line); }))
+		]) : label;
+		outageTableRows.push(E('tr', {}, [
+			E('td', {}, localTime(item.started_at_ms)),
+			E('td', {}, item.recovered ? localTime(item.ended_at_ms) : _('Active / recovery not observed')),
+			E('td', {}, durationText(item.observed_duration_seconds)),
+			E('td', {}, details)
+		]));
 	});
 	var diagnosticTables = [];
 	function probeTable(title, probes, firstColumn) {
@@ -702,7 +773,7 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		E('tr', {}, [E('th', {}, _('Physical link')), E('td', {}, facts.physical_carrier_known ? facts.physical_carrier ? _('Connected') : _('Disconnected') : _('Unknown'))]),
 		E('tr', {}, [E('th', {}, _('IPv4 address')), E('td', {}, addresses || _('Unavailable'))]),
 		E('tr', {}, [E('th', {}, _('Default gateway')), E('td', {}, facts.gateway || _('Unavailable'))]),
-		E('tr', {}, [E('th', {}, _('Neighbor state / MAC')), E('td', {}, [neighbor.state || _('Unknown'), neighbor.mac ? ' / ' + neighbor.mac : ''].join(''))]),
+		E('tr', {}, [E('th', {}, _('Neighbor state / MAC')), E('td', {}, [neighborText(neighbor, facts), neighbor.observed_at_ms && localTime(neighbor.observed_at_ms)].filter(Boolean).join(' · '))]),
 		E('tr', {}, [E('th', {}, _('Receive / transmit rate')), E('td', {}, rateText(status.rx_bps) + ' / ' + rateText(status.tx_bps))])
 	];
 	diagnosticTables.push(E('h4', {}, _('Interface and routing')), E('table', { 'class': 'table wanguard-table' }, interfaceRows));
@@ -711,7 +782,7 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 	var diagnostics = E('details', {}, [E('summary', {}, _('Detailed diagnostics')), E('div', {}, [
 		E('p', {}, [_('Last completed check: '), currentTime, ' — ', diagnosisLabel(status.last_check_diagnosis), ' — ', confidence]),
 		diagnosticTables.length ? wanguardUI.diagnosticGroups(diagnosticTables) : E('p', {}, _('No measurement details available.')),
-		copyControl(_('Copy diagnostics'), function() { return ['Interface: ' + (facts.l3_device || 'unknown'), 'Physical link: ' + (facts.physical_carrier_known ? facts.physical_carrier ? 'connected' : 'disconnected' : 'unknown'), 'IPv4: ' + (addresses || 'unavailable'), 'Gateway: ' + (facts.gateway || 'unavailable'), 'ICMP: ' + (facts.ping_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; '), 'DNS: ' + (facts.dns_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; ')].join('\n'); }), ' ',
+		copyControl(_('Copy diagnostics'), function() { return ['Interface: ' + (facts.l3_device || 'unknown'), 'Physical link: ' + (facts.physical_carrier_known ? facts.physical_carrier ? 'connected' : 'disconnected' : 'unknown'), 'IPv4: ' + (addresses || 'unavailable'), 'Gateway: ' + (facts.gateway || 'unavailable'), 'Gateway neighbor: ' + neighborText(neighbor, facts), 'ICMP: ' + (facts.ping_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; '), 'DNS: ' + (facts.dns_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; ')].join('\n'); }), ' ',
 		copyControl(_('Copy JSON'), function() { return JSON.stringify(facts, null, 2); })
 	])]);
 	var outageDetails = E('details', {}, [E('summary', {}, _('Outage history (%d retained)').format(incidents.length)), incidents.length ? E('table', { 'class': 'table wanguard-table' }, outageTableRows) : E('p', {}, _('No confirmed outages are available for this period.')),
