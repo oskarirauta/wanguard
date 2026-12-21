@@ -862,7 +862,7 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		historyControls
 	]) : null;
 
-	return E('div', { 'class': 'cbi-section wanguard-status-root wanguard-ui' }, [E('style', {}, wanguardUI.styles()), overview, trafficLoadPanel(status.traffic_load), analysis, outageDetails, diagnostics, monitoringControls]);
+	return E('div', { 'class': 'cbi-section wanguard-status-root wanguard-ui' }, [E('style', {}, wanguardUI.styles()), overview, E('div', { 'aria-hidden': 'true' }, E('br')), trafficLoadPanel(status.traffic_load), analysis, outageDetails, diagnostics, monitoringControls]);
 }
 
 return view.extend({
