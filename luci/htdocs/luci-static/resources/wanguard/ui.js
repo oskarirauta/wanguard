@@ -55,6 +55,10 @@ function monitorCapsule(label, state) {
 	var normalized = String(state || 'unknown').toLowerCase();
 	var tone = ['running', 'enabled'].includes(normalized) ? 'good' :
 		['paused'].includes(normalized) ? 'warning' : 'neutral';
+	return statusCapsule(label, tone);
+}
+
+function statusCapsule(label, tone) {
 	return E('span', { 'class': 'wanguard-monitor-capsule wanguard-monitor-' + tone, 'role': 'status' }, label);
 }
 
@@ -173,6 +177,7 @@ return baseclass.extend({
 	kpi: kpi,
 	stateBadge: stateBadge,
 	monitorCapsule: monitorCapsule,
+	statusCapsule: statusCapsule,
 	arpPill: arpPill,
 	elapsedSeconds: elapsedSeconds,
 	eventRowClass: eventRowClass,

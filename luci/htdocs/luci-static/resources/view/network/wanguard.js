@@ -348,6 +348,26 @@ function trafficLoadText(load) {
 		trafficLoadLabel(load), direction(load.download), direction(load.upload));
 }
 
+function trafficLoadPanel(load) {
+	var level = load && load.level;
+	var tone = level === 'high' ? 'warning' :
+		['low', 'moderate', 'busy'].includes(level) ? 'good' : 'neutral';
+
+	function direction(title, sample) {
+		var peak = sample.observed_peak_bps;
+		return wanguardUI.kpi(title, rateText(sample.bps),
+			peak ? _('Observed peak: %s').format(rateText(peak)) : _('Peak not learned yet'));
+	}
+
+	return E('details', { 'data-preserve-key': 'wan-load' }, [
+		E('summary', {}, [_('WAN load'), ' ', wanguardUI.statusCapsule(trafficLoadLabel(load), tone)]),
+		load && load.download && load.upload ? E('div', { 'class': 'wanguard-kpi-grid' }, [
+			direction(_('Download (%d s)').format(load.window_seconds), load.download),
+			direction(_('Upload (%d s)').format(load.window_seconds), load.upload)
+		]) : E('p', {}, _('No current traffic measurement.'))
+	]);
+}
+
 function outageTimeline(incident, history) {
 	var lines = [], neighborReturnedAt;
 	history.forEach(function(event) {
@@ -584,9 +604,6 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		E('div', { 'class': 'wanguard-status-meta' }, [
 			E('div', {}, [E('span', { 'class': 'wanguard-meta-label' }, _('Monitoring')), wanguardUI.monitorCapsule(status.paused ? _('Paused') : status.monitor_enabled ? _('Running') : _('Disabled'), status.paused ? 'paused' : status.monitor_enabled ? 'running' : 'disabled')]),
 			E('div', {}, [E('span', { 'class': 'wanguard-meta-label' }, _('Latest check')), E('strong', {}, fresh ? currentTime : _('Stale · %s').format(currentTime))]),
-			status.traffic_load && status.traffic_load.level !== 'unknown' ?
-				E('div', {}, [E('span', {'class':'wanguard-meta-label'}, _('WAN load')),
-					E('strong', {}, trafficLoadLabel(status.traffic_load))]) : null,
 			E('div', {}, [E('label', { 'class': 'wanguard-meta-label', 'for': 'wanguard-summary-period' }, _('Summary period')), (function() { var select = E('select', { 'id': 'wanguard-summary-period', 'change': function(ev) { selectedWindow = ev.target.value; if (refreshWanguardView) refreshWanguardView(); } }, ['1h','12h','24h','7d','session','all'].map(function(key) {
 				return E('option', { 'value': key }, windowLabel(key));
 			})); select.value = selectedWindow; return select; })()])
@@ -825,7 +842,6 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 	var diagnostics = E('details', {}, [E('summary', {}, _('Detailed diagnostics')), E('div', {}, [
 		E('p', {}, [_('Last completed check: '), currentTime, ' — ', diagnosisLabel(status.last_check_diagnosis), ' — ', confidence,
 			daemonVersion ? E('span', {style:'display:block'}, daemonVersion) : null]),
-		status.traffic_load ? E('p', {}, _('WAN load (30 s): %s').format(trafficLoadText(status.traffic_load))) : null,
 		icmpSummary ? E('p', { 'class': 'cbi-value-description' }, icmpSummary) : null,
 		diagnosticTables.length ? wanguardUI.diagnosticGroups(diagnosticTables) : E('p', {}, _('No measurement details available.')),
 		copyControl(_('Copy diagnostics'), function() { return [daemonVersion, icmpSummary, status.traffic_load ? _('WAN load (30 s): %s').format(trafficLoadText(status.traffic_load)) : null, 'Interface: ' + (facts.l3_device || 'unknown'), 'Physical link: ' + (facts.physical_carrier_known ? facts.physical_carrier ? 'connected' : 'disconnected' : 'unknown'), 'IPv4: ' + (addresses || 'unavailable'), 'Gateway: ' + (facts.gateway || 'unavailable'), 'Gateway neighbor: ' + neighborText(neighbor, facts), 'ICMP: ' + (facts.ping_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; '), 'DNS: ' + (facts.dns_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; ')].filter(Boolean).join('\n'); }), ' ',
@@ -845,7 +861,7 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		historyControls
 	]) : null;
 
-	return E('div', { 'class': 'cbi-section wanguard-status-root wanguard-ui' }, [E('style', {}, wanguardUI.styles()), overview, analysis, outageDetails, diagnostics, monitoringControls]);
+	return E('div', { 'class': 'cbi-section wanguard-status-root wanguard-ui' }, [E('style', {}, wanguardUI.styles()), overview, trafficLoadPanel(status.traffic_load), analysis, outageDetails, diagnostics, monitoringControls]);
 }
 
 return view.extend({
