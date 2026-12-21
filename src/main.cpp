@@ -13,7 +13,7 @@
 #include <limits>
 
 #ifndef WANGUARD_VERSION
-#define WANGUARD_VERSION "0.9.28"
+#define WANGUARD_VERSION "0.9.29"
 #endif
 
 extern std::unique_ptr<ubus> bus;
