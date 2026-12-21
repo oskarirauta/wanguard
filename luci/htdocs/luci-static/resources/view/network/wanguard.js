@@ -360,7 +360,8 @@ function trafficLoadPanel(load) {
 	}
 
 	return E('details', { 'data-preserve-key': 'wan-load' }, [
-		E('summary', {}, [_('WAN load'), ' ', wanguardUI.statusCapsule(trafficLoadLabel(load), tone)]),
+		E('summary', {}, [_('WAN load'), ' ',
+			E('span', { 'style': 'margin-inline-start:4px' }, wanguardUI.statusCapsule(trafficLoadLabel(load), tone))]),
 		load && load.download && load.upload ? E('div', { 'class': 'wanguard-kpi-grid' }, [
 			direction(_('Download (%d s)').format(load.window_seconds), load.download),
 			direction(_('Upload (%d s)').format(load.window_seconds), load.upload)
