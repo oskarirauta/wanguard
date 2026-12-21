@@ -72,7 +72,10 @@ int main(int argc,char** argv) {
         bus=std::make_unique<ubus>();
         monitor=std::make_unique<Monitor>(process_started,process_wall_started,received_signal);
         bus->add_object("wanguard", {
-            { .name="status", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->status(); } },
+            { .name="status", .cb=[&monitor](const std::string&,const JSON&,JSON& r){
+                r=monitor->status();
+                r["version"]=WANGUARD_VERSION;
+            } },
             { .name="snapshots", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->snapshots_data(); } },
             { .name="history", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r["events"]=monitor->history(); } },
             { .name="arp_log", .cb=[&monitor](const std::string&,const JSON&,JSON& r){ r=monitor->arp_log(); } },

@@ -37,6 +37,16 @@ action disabled.
   at most the configured action, then verify. The default action is `none`.
   Network-interface restart and device reboot require explicit configuration.
   The attempt budget applies per outage and resets after confirmed recovery.
+  Probe-only failures require two consecutive completed probe rounds before
+  they count as an outage or feed automatic recovery. The first round is
+  retained as unconfirmed evidence and requests a follow-up check. Direct
+  link, interface, address and route failures remain independently conclusive.
+  The optional boot-bounce delay starts with a completed, conclusive
+  connectivity failure. Healthy or inconclusive evidence cancels the
+  pending action. Only a new completed probe can trigger the bounce.
+  Bounce decisions and netifd requests are recorded in syslog and history.
+  The down/up and bounded link reacquisition interval is reported as planned
+  WAN bounce time, outside diagnostic outage and availability measurements.
   WanGuard sends `up` even if `down` was not acknowledged, and retries an
   unacknowledged `up` once. Shutdown blocks new probes and recovery actions
   and lets an ongoing interface restart finish its bounded cleanup.

@@ -101,4 +101,20 @@ int main() {
 	assert(is_ipv4_default_route("0.0.0.0","0"));
 	assert(is_ipv4_default_route("0.0.0.0","0.0.0.0"));
 	assert(!is_ipv4_default_route("46.149.100.0","24"));
+	ProbeOutageConfirmation confirmation;
+	Diagnosis failed_probe{"gateway_unreachable","All remote probes timed out.",true,false};
+	Diagnosis healthy{"healthy","External probes responded.",false,false};
+	Diagnosis link_down{"physical_link_down","No carrier.",true,false};
+	auto candidate=confirmation.observe(failed_probe);
+	assert(!candidate.conclusive && !candidate.connectivity_lost && candidate.code=="connectivity_probe_suspected");
+	assert(!confirmation.observe(healthy).connectivity_lost);
+	assert(!confirmation.observe(failed_probe).conclusive);
+	assert(confirmation.observe(failed_probe).connectivity_lost);
+	confirmation.reset();
+	assert(confirmation.observe(link_down).connectivity_lost);
+	assert(!confirmation.observe(failed_probe).conclusive);
+	Diagnosis unavailable{"ubus_unavailable","No status.",false,false,false};
+	assert(!confirmation.observe(unavailable).conclusive);
+	assert(!confirmation.observe(failed_probe).conclusive);
+
 }

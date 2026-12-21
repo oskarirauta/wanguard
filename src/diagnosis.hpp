@@ -35,6 +35,27 @@ struct Diagnosis {
 	std::string confidence = "confirmed";
 };
 
+/* Sequential timeouts in one probe round share a network path. A second
+ * round supplies independent timing evidence before counting an outage. */
+class ProbeOutageConfirmation {
+public:
+	Diagnosis observe(const Diagnosis& sample) {
+		const bool probe_failure = sample.conclusive && sample.connectivity_lost &&
+			(sample.code=="gateway_unreachable" || sample.code=="upstream_unreachable");
+		const bool needs_confirmation = probe_failure && !previous_probe_failure;
+		previous_probe_failure=probe_failure;
+		if(needs_confirmation)
+			return { "connectivity_probe_suspected", sample.reason+" A fresh probe round is required to confirm a connectivity outage.",
+				false, false, false, "inconclusive" };
+		return sample;
+	}
+
+	void reset() { previous_probe_failure=false; }
+
+private:
+	bool previous_probe_failure=false;
+};
+
 inline Diagnosis classify_wan(const DiagnosisFacts& f) {
 	if (f.carrier_known && !f.carrier)
 		return { "physical_link_down", "The WAN layer-3 device reports no physical carrier.", true, false };

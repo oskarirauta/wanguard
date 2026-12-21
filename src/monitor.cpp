@@ -183,7 +183,7 @@ JSON probe_json(const std::string& method,const std::string& target,const std::s
 Monitor::Monitor(std::chrono::steady_clock::time_point process_started,std::time_t process_wall_started,
 		const volatile std::sig_atomic_t& signal):
 	stop_signal(signal), started(process_started), last_recovery(started-std::chrono::hours(24)), wall_started(process_wall_started),
-	next_check(started), previous_metrics(started), last_heartbeat(started), boot_bounce_last(process_started) {
+	next_check(started), previous_metrics(started), last_heartbeat(started) {
 	std::string error;
 	reload(error);
 	if(!cfg.persistent_history_path.empty()) {
@@ -404,6 +404,8 @@ bool Monitor::reload(std::string& error) {
 	const bool changed_interface=cfg.wan!=candidate.wan;
 	if(cfg.persistent_history_path!=candidate.persistent_history_path)
 		persistent_history_warning=false;
+	cancel_boot_bounce("configuration_reloaded");
+	probe_outage_confirmation.reset();
 	cfg=std::move(candidate);
 	configuration_initialized=true;
 	++config_generation;
@@ -556,6 +558,7 @@ void Monitor::event(const std::string& type,const std::string& detail) {
 		e["last_check_age_seconds"]=(long long)std::max<long long>(0,std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-last_check_monotime).count());
 		e["last_check_diagnosis"]=last_check_diagnosis;
 		e["last_check_confidence"]=last_check_confidence;
+		e["last_check_conclusive"]=last_check_conclusive;
 	}
 	if(type=="monitor_pause_started" && pause_wall_started) {
 		e["pause_started_at"]=(long long)pause_wall_started; e["pause_reason"]=pause_reason;
@@ -592,7 +595,7 @@ void Monitor::event(const std::string& type,const std::string& detail) {
 			"reboot_requested","reboot_blocked","recovery_down_unconfirmed",
 			"recovery_up_unconfirmed","outage_started","outage_recovered"
 		};
-		if(std::find(persisted_types.begin(),persisted_types.end(),type)!=persisted_types.end()) {
+		if(type.starts_with("wan_bounce_") || std::find(persisted_types.begin(),persisted_types.end(),type)!=persisted_types.end()) {
 			int error=0;
 			if(!append_persistent_event(cfg.persistent_history_path,e.dump_minified(),
 				static_cast<size_t>(cfg.persistent_history_size),
@@ -618,7 +621,8 @@ JSON Monitor::coverage_status(std::chrono::steady_clock::time_point now) const {
 	double downtime=coverage.seconds(CoverageState::confirmed_downtime,now);
 	double unknown=coverage.seconds(CoverageState::unknown,now);
 	j["soft_start_seconds"]=soft; j["configuration_disabled_seconds"]=disabled;
-	j["planned_pause_seconds"]=planned; j["available_seconds"]=available;
+	j["planned_pause_seconds"]=planned;
+	j["planned_wan_bounce_seconds"]=coverage.seconds(CoverageState::planned_wan_bounce,now); j["available_seconds"]=available;
 	j["dns_degraded_seconds"]=degraded; j["confirmed_downtime_seconds"]=downtime;
 	double measured=available+degraded+downtime;
 	j["unknown_seconds"]=unknown; j["measured_seconds"]=measured;
@@ -698,6 +702,8 @@ bool Monitor::pause(const std::string& reason,int duration_seconds,std::string& 
 	if(paused) return true;
 	auto now=std::chrono::steady_clock::now();
 	++config_generation;
+	cancel_boot_bounce("monitor_paused");
+	probe_outage_confirmation.reset();
 	paused=true; pause_reason=reason; pause_started=now; pause_wall_started=std::time(nullptr); pause_duration_seconds=duration_seconds;
 	pause_deadline=duration_seconds?now+std::chrono::seconds(duration_seconds):std::chrono::steady_clock::time_point{};
 	transition_coverage(CoverageState::planned_pause,now);
@@ -740,6 +746,7 @@ void Monitor::end_pause(const std::string& ended_by,const std::string& reason) {
 void Monitor::shutdown(const std::string& reason) {
 	if(shutdown_recorded) return;
 	shutdown_recorded=true; sound(false);
+	cancel_boot_bounce("daemon_stopping");
 	if(recovery_machine.phase()==RecoveryPhase::verifying) recovery_machine.cancel_verification();
 	event("monitor_stopping","reason="+reason+"; uptime_seconds="+std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-started).count()));
 	checkpoint_persistent_state(true);
@@ -905,19 +912,31 @@ void Monitor::observe_outage_probes(const JSON& snapshot, OutageTransition trans
 
 void Monitor::apply(const ProbeSnapshot& result) {
 	if(stop_signal || paused || !cfg.enabled) return;
+	/* Do not turn the deliberately disrupted link into a new outage.
+	 * Fresh healthy evidence ends the gap; the verification deadline still
+	 * bounds it when the link does not come back. */
+	if (coverage.state()==CoverageState::planned_wan_bounce) {
+		if (!result.diagnosis.conclusive || result.diagnosis.connectivity_lost) {
+			if(result.diagnosis.conclusive) recovery_machine.observe(true,false);
+			else recovery_machine.verification_unknown_sample();
+			next_check=std::chrono::steady_clock::now()+std::chrono::seconds(cfg.interval);
+			return;
+		}
+	}
+	const Diagnosis observed=probe_outage_confirmation.observe(result.diagnosis);
 	first_check_completed=true;
 	if(!result.gateway_target.address.empty()) last_gateway=result.gateway_target;
-	diagnosis=result.diagnosis.code; diagnosis_reason=result.diagnosis.reason;
-	diagnosis_confidence=result.diagnosis.confidence; diagnosis_conclusive=result.diagnosis.conclusive;
+	diagnosis=observed.code; diagnosis_reason=observed.reason;
+	diagnosis_confidence=observed.confidence; diagnosis_conclusive=observed.conclusive;
 	last_check_available=true; last_check_walltime=std::time(nullptr); last_check_monotime=std::chrono::steady_clock::now();
 	last_check_diagnosis=diagnosis; last_check_reason=diagnosis_reason;
 	last_check_confidence=diagnosis_confidence; last_check_conclusive=diagnosis_conclusive;
-	connectivity_lost=result.diagnosis.connectivity_lost; dns_problem=result.diagnosis.dns_problem;
+	connectivity_lost=observed.connectivity_lost; dns_problem=observed.dns_problem;
 	auto metric_now=std::chrono::steady_clock::now();
-	CoverageState sample_coverage=!result.diagnosis.conclusive?CoverageState::unknown:
+	CoverageState sample_coverage=!observed.conclusive?CoverageState::unknown:
 		(connectivity_lost?CoverageState::confirmed_downtime:dns_problem?CoverageState::dns_degraded:CoverageState::available);
 	transition_coverage(sample_coverage,metric_now);
-	if (!result.diagnosis.conclusive) {
+	if (!observed.conclusive) {
 		if (previous_sample_conclusive) ++condition_epoch;
 		previous_sample_conclusive = false;
 	} else {
@@ -937,7 +956,8 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		have_previous_counters=false; rx_bps=0; tx_bps=0;
 	}
 	JSON s=result.checks; s["rx_bps"]=rx_bps; s["tx_bps"]=tx_bps; checks=s;
-	diagnostics.observe(snapshots::phase(result.diagnosis, diagnostics.state()), result.diagnostic_sample);
+	if (observed.code!="connectivity_probe_suspected")
+		diagnostics.observe(snapshots::phase(observed, diagnostics.state()), result.diagnostic_sample);
 	JSON original_diagnosis; original_diagnosis["diagnosis"]=diagnosis;
 	original_diagnosis["reason"]=diagnosis_reason; original_diagnosis["confidence"]=diagnosis_confidence;
 	original_diagnosis["checks"]=checks;
@@ -983,10 +1003,15 @@ void Monitor::apply(const ProbeSnapshot& result) {
         event(previous_diagnosis=="starting"?"monitor_started":"diagnosis_changed",previous_diagnosis+" -> "+diagnosis+": "+diagnosis_reason);
         previous_diagnosis=diagnosis;
     }
-	if(!result.diagnosis.conclusive) {
+	if(!observed.conclusive) {
+		cancel_boot_bounce("inconclusive_sample");
 		recovery_machine.verification_unknown_sample();
-		next_check=metric_now+std::chrono::seconds(cfg.interval);
+		next_check=metric_now+std::chrono::seconds(observed.code=="connectivity_probe_suspected"?1:cfg.interval);
 		return;
+	}
+	if (!connectivity_lost) {
+		cancel_boot_bounce("connectivity_restored");
+		boot_bounce_attempts=0;
 	}
 	const std::string lifecycle_event=connectivity_lifecycle.observe(true,connectivity_lost,cfg.fail_count,cfg.recover_count);
 	if(!lifecycle_event.empty()) {
@@ -1005,7 +1030,6 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		}
 	}
 	else {
-		boot_bounce_attempts=0;
 		if(successes<=cfg.recover_count) ++successes;
 		failures=0;
 		recovery_machine.verification_unknown_sample();
@@ -1026,7 +1050,7 @@ void Monitor::apply(const ProbeSnapshot& result) {
 	if(bad) recovery_machine.observe(true,false);
 	auto now=std::chrono::steady_clock::now();
 	RecoveryGates gates;
-	gates.enabled=cfg.enabled && !stop_signal && recovery_machine.can_retry(); gates.outage=outage; gates.conclusive=result.diagnosis.conclusive;
+	gates.enabled=cfg.enabled && !stop_signal && recovery_machine.can_retry(); gates.outage=outage; gates.conclusive=observed.conclusive;
 	gates.connectivity_lost=connectivity_lost; gates.dns_problem=dns_problem; gates.allow_dns_recovery=cfg.recover_dns;
 	gates.call_pending=recovery_call_pending; gates.action=cfg.recovery; gates.phase=recovery_machine.phase();
 	gates.attempts=recovery_machine.outage_attempts(); gates.maximum_attempts=cfg.max_attempts;
@@ -1049,12 +1073,15 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		}
 		if(cfg.recovery=="reboot") {
 			if(!stop_signal && recovery_machine.begin(cfg.recovery)) {
+				cancel_boot_bounce("another_recovery_action");
 				last_recovery=now;
 				active_recovery_action=cfg.recovery;
 				recovery_call_pending=true;
 				++config_generation;
 				const auto request=++recovery_request;
 				recovery_phase_started=now;
+				event("recovery_started",cfg.recovery);
+				syslog::warning["wanguard"] << "Automatic reboot: " << diagnosis << ": " << diagnosis_reason << std::endl;
 				bus->call_async("system","reboot",JSON(),[this,request](const JSON&,bool ok) {
 					if(request!=recovery_request) return;
 					recovery_call_pending=false;
@@ -1063,29 +1090,40 @@ void Monitor::apply(const ProbeSnapshot& result) {
 					else
 						event("recovery_failed","System reboot request was not acknowledged; reboot guard remains armed.");
 				});
-				event("recovery_started",cfg.recovery);
 			}
 		} else {
-			begin_interface_bounce(cfg.recovery);
+			begin_interface_bounce("recovery_policy");
 		}
 	}
-	if(!stop_signal) {
-		BootBounceGate bounce_gate;
-		bounce_gate.enabled=cfg.boot_bounce; bounce_gate.monitor_enabled=cfg.enabled; bounce_gate.paused=paused;
-		bounce_gate.interface_configured=!cfg.wan.empty(); bounce_gate.conclusive=result.diagnosis.conclusive;
-		bounce_gate.connectivity_lost=connectivity_lost;
-		bounce_gate.busy=(recovery_machine.phase()!=RecoveryPhase::idle || recovery_call_pending);
-		bounce_gate.attempts=boot_bounce_attempts; bounce_gate.maximum_attempts=cfg.boot_bounce_max;
-		bounce_gate.seconds_since_ready=std::chrono::duration_cast<std::chrono::seconds>(now-boot_bounce_last).count();
-		bounce_gate.delay_seconds=cfg.boot_bounce_delay;
-		if(boot_bounce_allowed(bounce_gate) && begin_interface_bounce("action=ifdown_ifup;trigger=boot_bounce")) {
-			++boot_bounce_attempts;
-			boot_bounce_last=now;
+	if(!stop_signal && cfg.boot_bounce && connectivity_lost &&
+	    recovery_machine.phase()==RecoveryPhase::idle && recovery_machine.can_retry() &&
+	    boot_bounce_attempts<cfg.boot_bounce_max) {
+		if(boot_bounce_window.arm(now)) {
+			bounce_event("wan_bounce_scheduled","trigger=boot_bounce;interface="+cfg.wan+
+				";reason="+diagnosis+";delay_seconds="+std::to_string(cfg.boot_bounce_delay));
 		}
+		BootBounceGate gate;
+		gate.enabled=cfg.boot_bounce; gate.monitor_enabled=cfg.enabled; gate.paused=paused;
+		gate.interface_configured=!cfg.wan.empty(); gate.conclusive=observed.conclusive;
+		gate.connectivity_lost=connectivity_lost; gate.busy=recovery_call_pending;
+		gate.attempts=boot_bounce_attempts; gate.maximum_attempts=cfg.boot_bounce_max;
+		gate.seconds_since_ready=boot_bounce_window.elapsed(now);
+		gate.delay_seconds=cfg.boot_bounce_delay;
+		if(boot_bounce_allowed(gate)) begin_interface_bounce("boot_bounce");
 	}
 	next_check=metric_now+std::chrono::seconds(cfg.interval);
 }
-bool Monitor::begin_interface_bounce(const std::string& detail) {
+void Monitor::bounce_event(const std::string& type,const std::string& detail) {
+	event(type,detail);
+	syslog::warning["wanguard"] << type << ": " << detail << std::endl;
+}
+
+void Monitor::cancel_boot_bounce(const std::string& reason) {
+	if(!boot_bounce_window.cancel()) return;
+	bounce_event("wan_bounce_cancelled","trigger=boot_bounce;interface="+cfg.wan+";reason="+reason);
+}
+
+bool Monitor::begin_interface_bounce(const std::string& trigger) {
 	if(stop_signal || recovery_call_pending) return false;
 	if(!recovery_machine.begin("ifdown_ifup")) return false;
 	const auto now=std::chrono::steady_clock::now();
@@ -1097,10 +1135,26 @@ bool Monitor::begin_interface_bounce(const std::string& detail) {
 	recovery_phase_started=now;
 	recovery_interface=cfg.wan;
 	up_requests=0;
+	bounce_trigger=trigger;
+	bounce_down_acknowledged=false;
+	probe_outage_confirmation.reset();
+	if(trigger=="boot_bounce") { ++boot_bounce_attempts; boot_bounce_window.cancel(); }
+	else cancel_boot_bounce("another_recovery_action");
+	outage_statistics.mark_unknown();
+	++condition_epoch;
+	transition_coverage(CoverageState::planned_wan_bounce,now);
+	std::string detail="action=ifdown_ifup;trigger="+trigger+";interface="+recovery_interface+
+		";reason="+(trigger=="manual_bounce"?"operator_request":diagnosis)+
+		";diagnosis="+diagnosis+";attempt="+
+		std::to_string(trigger=="boot_bounce"?boot_bounce_attempts:recovery_machine.outage_attempts());
+	if(trigger=="boot_bounce") detail+=";maximum_attempts="+std::to_string(cfg.boot_bounce_max);
+	bounce_event("wan_bounce_started",detail);
+	if(bounce_trigger=="boot_bounce" && boot_bounce_attempts>=cfg.boot_bounce_max)
+		bounce_event("wan_bounce_limit_reached","interface="+recovery_interface+";attempts="+
+			std::to_string(boot_bounce_attempts)+";maximum_attempts="+std::to_string(cfg.boot_bounce_max));
 	bus->call_async("network.interface."+recovery_interface,"down",JSON(),[this,request](const JSON&,bool ok) {
 		if(request==recovery_request) complete_down(ok);
 	});
-	event("recovery_started",detail);
 	return true;
 }
 bool Monitor::bounce(std::string& error) {
@@ -1112,7 +1166,7 @@ bool Monitor::bounce(std::string& error) {
 	if(recovery_machine.phase()!=RecoveryPhase::idle || recovery_call_pending) {
 		error="A recovery action is already running."; return false;
 	}
-	if(!begin_interface_bounce("action=ifdown_ifup;trigger=manual_bounce")) {
+	if(!begin_interface_bounce("manual_bounce")) {
 		error="Could not start the WAN bounce."; return false;
 	}
 	return true;
@@ -1120,6 +1174,7 @@ bool Monitor::bounce(std::string& error) {
 void Monitor::complete_down(bool ok) {
 	++recovery_request;
 	recovery_call_pending=false;
+	bounce_down_acknowledged=ok;
 	recovery_machine.down_complete(ok);
 	recovery_phase_started=std::chrono::steady_clock::now();
 	if(!ok) event("recovery_down_unconfirmed","netifd down was not acknowledged; up will still be requested.");
@@ -1136,6 +1191,8 @@ void Monitor::complete_up(bool ok) {
 		return;
 	}
 	if(recovery_machine.up_complete(ok)==RecoveryResult::failed) {
+		if(coverage.state()==CoverageState::planned_wan_bounce) transition_coverage(CoverageState::unknown,now);
+		bounce_event("wan_bounce_failed","trigger="+bounce_trigger+";interface="+recovery_interface+";reason=up_not_acknowledged");
 		event("recovery_failed","netifd up could not be confirmed");
 		syslog::error["wanguard"] << "WAN recovery up could not be confirmed" << std::endl;
 		return;
@@ -1143,17 +1200,23 @@ void Monitor::complete_up(bool ok) {
 	++config_generation;
 	successes=0;
 	next_check=now;
+	bounce_event("wan_bounce_completed","trigger="+bounce_trigger+";interface="+recovery_interface+
+		";up_acknowledged=true;down_acknowledged="+(bounce_down_acknowledged?"true":"false"));
+
 	event("recovery_interface_up_requested",recovery_interface);
-	if(stop_signal || paused || !cfg.enabled || recovery_interface!=cfg.wan)
+	if(stop_signal || paused || !cfg.enabled || recovery_interface!=cfg.wan) {
 		recovery_machine.cancel_verification();
+		if(coverage.state()==CoverageState::planned_wan_bounce) transition_coverage(CoverageState::unknown,now);
+	}
 }
 
 void Monitor::tick() {
 	const auto now=std::chrono::steady_clock::now();
-	if(stop_signal) return;
-	checkpoint_persistent_state(false);
-	arp_keepalive.tick(now,std::chrono::duration_cast<std::chrono::milliseconds>(
-		std::chrono::system_clock::now().time_since_epoch()).count());
+	if(!stop_signal) {
+		checkpoint_persistent_state(false);
+		arp_keepalive.tick(now,std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::system_clock::now().time_since_epoch()).count());
+	}
 	auto phase=recovery_machine.phase();
 	if(recovery_call_pending && now-recovery_phase_started>=std::chrono::seconds(5)) {
 		if(phase==RecoveryPhase::requesting_down) complete_down(false);
@@ -1172,6 +1235,9 @@ void Monitor::tick() {
 		++up_requests;
 		recovery_phase_started=now;
 		const auto request=++recovery_request;
+		bounce_event("wan_bounce_up_requested","trigger="+bounce_trigger+";interface="+recovery_interface+
+			";reason=restore_interface;up_attempt="+std::to_string(up_requests)+
+			";down_acknowledged="+(bounce_down_acknowledged?"true":"false"));
 		bus->call_async("network.interface."+recovery_interface,"up",JSON(),[this,request](const JSON&,bool ok) {
 			if(request==recovery_request) complete_up(ok);
 		});
@@ -1180,13 +1246,19 @@ void Monitor::tick() {
 
 	phase=recovery_machine.phase();
 	if(phase==RecoveryPhase::verifying && now-recovery_phase_started>=std::chrono::seconds(cfg.verify_timeout)) {
+		if(coverage.state()==CoverageState::planned_wan_bounce) {
+			transition_coverage(CoverageState::unknown,now);
+			++config_generation; // A sample begun during the bounce is not a new outage sample.
+			next_check=now;
+		}
 		const auto result=recovery_machine.verification_timeout();
 		if(result==RecoveryResult::failed)
 			event("recovery_verification_failed","WAN was still unhealthy at the verification deadline.");
 		else
 			event("recovery_verification_timeout","WAN recovery remained inconclusive at the verification deadline.");
 	}
-	const bool may_measure=cfg.enabled && !paused && shutdown_ready() && phase!=RecoveryPhase::requesting_reboot;
+	const bool may_measure=cfg.enabled && !paused && shutdown_ready() && phase!=RecoveryPhase::requesting_reboot && phase!=RecoveryPhase::requesting_down &&
+		phase!=RecoveryPhase::waiting_up && phase!=RecoveryPhase::requesting_up;
 	const bool track_neighbor=may_measure && outage_statistics.active() && evidence_outage_id;
 	const JSON& last_checks=checks;
 	const bool using_last_gateway=track_neighbor &&
@@ -1197,12 +1269,15 @@ void Monitor::tick() {
 	if(worker_active && worker.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
 		try {
 			auto result=worker.get();
+			worker_active=false;
 			if(may_measure && worker_generation==config_generation && !stop_signal) apply(result);
 		} catch(const std::exception& e) {
 			if(may_measure && worker_generation==config_generation && !stop_signal) {
+				cancel_boot_bounce("probe_worker_failed");
+				probe_outage_confirmation.reset();
 				recovery_machine.verification_unknown_sample();
 				++condition_epoch;
-				transition_coverage(CoverageState::unknown,now);
+				if(coverage.state()!=CoverageState::planned_wan_bounce) transition_coverage(CoverageState::unknown,now);
 				event("probe_worker_failed",e.what());
 			}
 		}
@@ -1254,7 +1329,7 @@ JSON Monitor::status() const {
 	const auto status_wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	j["status_at_ms"] = status_wall_ms;
 	long long last_check_age=last_check_available?std::max<long long>(0,std::chrono::duration_cast<std::chrono::seconds>(now-last_check_monotime).count()):-1;
-	const bool check_data_stale=paused || !cfg.enabled || !last_check_available || diagnosis=="starting" || last_check_age>cfg.interval;
+	const bool check_data_stale=coverage.state()==CoverageState::planned_wan_bounce || paused || !cfg.enabled || !last_check_available || diagnosis=="starting" || last_check_age>cfg.interval;
 	j["confidence"]=(paused || !cfg.enabled)?"inconclusive":diagnosis_confidence;
 	j["conclusive"]=!paused && cfg.enabled && diagnosis_conclusive;
 	j["last_check_available"]=last_check_available;
@@ -1332,6 +1407,7 @@ JSON Monitor::status() const {
 	double known=available+degraded+downtime;
 	coverage_json["available_seconds"]=available; coverage_json["dns_degraded_seconds"]=degraded;
 	coverage_json["confirmed_downtime_seconds"]=downtime;
+	coverage_json["planned_wan_bounce_seconds"]=persistent_coverage.seconds(CoverageState::planned_wan_bounce,wall_now_ms);
 	coverage_json["tracking_elapsed_seconds"]=tracked;
 	coverage_json["known_state_seconds"]=known;
 	coverage_json["unknown_or_unmeasured_seconds"]=std::max(0.0,tracked-known);
@@ -1384,6 +1460,7 @@ JSON Monitor::status() const {
 		window["dns_degraded_seconds"]=w_degraded;
 		window["confirmed_downtime_seconds"]=w_downtime;
 		window["known_state_seconds"]=w_known;
+		window["planned_wan_bounce_seconds"]=persistent_coverage.seconds(CoverageState::planned_wan_bounce,wall_now_ms,requested_ms);
 		window["unknown_or_unmeasured_seconds"]=std::max(0.0,window_elapsed-w_known);
 		window["measurement_coverage_percent"]=window_elapsed>0?100.0*w_known/window_elapsed:0.0;
 		window["connectivity_availability_percent"]=w_known>0?100.0*(w_known-w_downtime)/w_known:0.0;
@@ -1510,6 +1587,10 @@ JSON Monitor::status() const {
 	j["periodicity"]=period;
 	j["periodicity_windows"]=periodicity_windows;
     j["recovery_phase"]=recovery_phase_name(recovery_machine.phase());
+	j["boot_bounce_pending"]=boot_bounce_window.pending();
+	j["boot_bounce_attempts"]=boot_bounce_attempts;
+	if(boot_bounce_window.pending())
+		j["boot_bounce_remaining_seconds"]=std::max<long long>(0,cfg.boot_bounce_delay-boot_bounce_window.elapsed(now));
 	    j["check_in_progress"]=!paused && (status_pending || worker_active);
     j["rx_bps"]=rx_bps; j["tx_bps"]=tx_bps;
     j["outages"]=outages; j["recoveries"]=recoveries; j["recovery_attempts"]=recovery_machine.attempts();

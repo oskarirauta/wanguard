@@ -92,4 +92,14 @@ int main() {
 	b.busy=true; assert(!boot_bounce_allowed(b)); b.busy=false;
 	b.enabled=false; assert(!boot_bounce_allowed(b)); b.enabled=true;
 	assert(boot_bounce_allowed(b));
+	BootBounceWindow window;
+	using namespace std::chrono_literals;
+	auto now=BootBounceWindow::Clock::time_point{}+6h;
+	assert(!window.pending() && window.elapsed(now)==0); // Daemon uptime is not outage time.
+	assert(window.arm(now) && window.elapsed(now)==0);
+	assert(!window.arm(now+179s) && window.elapsed(now+179s)==179);
+	assert(window.cancel()); // Healthy or inconclusive sample invalidates the first outage.
+	assert(window.arm(now+1h) && window.elapsed(now+1h)==0);
+	assert(window.elapsed(now+1h+180s)==180);
+
 }

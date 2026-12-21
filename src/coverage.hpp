@@ -19,6 +19,7 @@ enum class CoverageState : size_t {
 	dns_degraded,
 	confirmed_downtime,
 	unknown,
+	planned_wan_bounce,
 	count
 };
 
@@ -27,6 +28,7 @@ inline const char* coverage_state_name(CoverageState state) {
 		case CoverageState::soft_start: return "soft_start";
 		case CoverageState::configuration_disabled: return "configuration_disabled";
 		case CoverageState::planned_pause: return "planned_pause";
+		case CoverageState::planned_wan_bounce: return "planned_wan_bounce";
 		case CoverageState::available: return "available";
 		case CoverageState::dns_degraded: return "dns_degraded";
 		case CoverageState::confirmed_downtime: return "confirmed_downtime";

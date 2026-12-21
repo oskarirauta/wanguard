@@ -122,9 +122,14 @@ private:
     bool connectivity_lost = false, dns_problem = false;
     int failures = 0, successes = 0, recoveries = 0, outages = 0;
     RecoveryMachine recovery_machine;
+    ProbeOutageConfirmation probe_outage_confirmation;
     bool begin_interface_bounce(const std::string& detail);
+    void cancel_boot_bounce(const std::string& reason);
+    void bounce_event(const std::string& type, const std::string& detail);
+    std::string bounce_trigger;
+    bool bounce_down_acknowledged = false;
     int boot_bounce_attempts = 0;
-    std::chrono::steady_clock::time_point boot_bounce_last{};
+    BootBounceWindow boot_bounce_window;
     std::string active_recovery_action;
     ConnectionLifecycle connectivity_lifecycle;
     std::chrono::steady_clock::time_point recovery_phase_started;

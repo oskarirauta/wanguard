@@ -196,6 +196,13 @@ function eventLabel(type, reason) {
 		monitor_configuration_disabled: _('Monitoring disabled'),
 		monitor_configuration_reload_failed: _('Configuration reload failed'),
 		probe_worker_failed: _('Measurement worker error'),
+		wan_bounce_scheduled: _('WAN bounce scheduled'),
+		wan_bounce_cancelled: _('WAN bounce cancelled'),
+		wan_bounce_started: _('WAN bounce started'),
+		wan_bounce_up_requested: _('WAN startup requested'),
+		wan_bounce_completed: _('WAN startup acknowledged'),
+		wan_bounce_failed: _('WAN bounce failed'),
+		wan_bounce_limit_reached: _('WAN bounce limit reached'),
 		recovery_started: _('Recovery action started'),
 		recovery_verified: _('Recovery verified'),
 		recovery_failed: _('Recovery action failed'),
@@ -352,7 +359,11 @@ function outageTimeline(incident, history) {
 
 function eventDescription(ev) {
 	var type = ev.type || '', diagnosis = ev.diagnosis || '';
-	if (type === 'heartbeat') return diagnosis === 'healthy' ? _('Connection remains healthy.') : _('Monitoring process is healthy; connection status: %s.').format(diagnosisLabel(diagnosis));
+	if (type === 'heartbeat') {
+		return ev.last_check_conclusive === true && ev.last_check_diagnosis ?
+			_('Monitoring is running. Last completed check: %s.').format(diagnosisLabel(ev.last_check_diagnosis)) :
+			_('Monitoring is running.');
+	}
 	if (type === 'connectivity_established' || type === 'connectivity_restored') return _('WAN connectivity confirmed.');
 	if (type === 'monitor_started') return _('Initial diagnostics completed.');
 	if (type === 'monitor_starting') {
@@ -456,7 +467,7 @@ function periodicityLabel(value) {
 
 function diagnosisLabel(value) {
 	var diagnoses = {
-		healthy: _('Healthy'), gateway_unreachable: _('Gateway unreachable'),
+		healthy: _('Healthy'), connectivity_probe_suspected: _('Probe failure awaiting confirmation'), gateway_unreachable: _('Gateway unreachable'),
 		upstream_unreachable: _('External connectivity unavailable'), dns_degraded: _('DNS degraded'),
 		interface_down: _('WAN interface down'), no_ipv4: _('No WAN IPv4 address'),
 		no_default_route: _('No default route'), starting: _('Waiting for measurements'),
@@ -779,10 +790,13 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 	diagnosticTables.push(E('h4', {}, _('Interface and routing')), E('table', { 'class': 'table wanguard-table' }, interfaceRows));
 	probeTable(_('ICMP measurements'), facts.ping_tests, _('Target'));
 	probeTable(_('DNS measurements'), facts.dns_tests, _('Resolver'));
+	var daemonVersion = typeof status.version === 'string' && status.version.trim() ?
+		_('WanGuard version: %s').format(status.version) : null;
 	var diagnostics = E('details', {}, [E('summary', {}, _('Detailed diagnostics')), E('div', {}, [
 		E('p', {}, [_('Last completed check: '), currentTime, ' — ', diagnosisLabel(status.last_check_diagnosis), ' — ', confidence]),
+		daemonVersion ? E('p', { 'class': 'cbi-value-description' }, E('small', {}, daemonVersion)) : null,
 		diagnosticTables.length ? wanguardUI.diagnosticGroups(diagnosticTables) : E('p', {}, _('No measurement details available.')),
-		copyControl(_('Copy diagnostics'), function() { return ['Interface: ' + (facts.l3_device || 'unknown'), 'Physical link: ' + (facts.physical_carrier_known ? facts.physical_carrier ? 'connected' : 'disconnected' : 'unknown'), 'IPv4: ' + (addresses || 'unavailable'), 'Gateway: ' + (facts.gateway || 'unavailable'), 'Gateway neighbor: ' + neighborText(neighbor, facts), 'ICMP: ' + (facts.ping_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; '), 'DNS: ' + (facts.dns_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; ')].join('\n'); }), ' ',
+		copyControl(_('Copy diagnostics'), function() { return [daemonVersion, 'Interface: ' + (facts.l3_device || 'unknown'), 'Physical link: ' + (facts.physical_carrier_known ? facts.physical_carrier ? 'connected' : 'disconnected' : 'unknown'), 'IPv4: ' + (addresses || 'unavailable'), 'Gateway: ' + (facts.gateway || 'unavailable'), 'Gateway neighbor: ' + neighborText(neighbor, facts), 'ICMP: ' + (facts.ping_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; '), 'DNS: ' + (facts.dns_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; ')].filter(Boolean).join('\n'); }), ' ',
 		copyControl(_('Copy JSON'), function() { return JSON.stringify(facts, null, 2); })
 	])]);
 	var outageDetails = E('details', {}, [E('summary', {}, _('Outage history (%d retained)').format(incidents.length)), incidents.length ? E('table', { 'class': 'table wanguard-table' }, outageTableRows) : E('p', {}, _('No confirmed outages are available for this period.')),
@@ -880,7 +894,7 @@ return view.extend({
 		var bootBounce=add('recovery',form.Flag,'boot_bounce',_('Bounce WAN after boot when unhealthy'),'policy');
 		bootBounce.description=_('Take the WAN interface down and back up when the connection is still unhealthy after the delay below. The same delay separates repeated attempts.');
 		bootBounce.retain=true;
-		var bootDelay=add('recovery',form.Value,'boot_bounce_delay',_('Delay before and between boot bounces (seconds)'),'policy'); bootDelay.datatype='range(60,86400)'; dynamicUnitHint(bootDelay,'seconds'); bootDelay.retain=true; bootDelay.depends('boot_bounce','1');
+		var bootDelay=add('recovery',form.Value,'boot_bounce_delay',_('Confirmed connectivity failure before a boot bounce (seconds)'),'policy'); bootDelay.datatype='range(60,86400)'; dynamicUnitHint(bootDelay,'seconds'); bootDelay.retain=true; bootDelay.depends('boot_bounce','1');
 		var bootMax=add('recovery',form.Value,'boot_bounce_max',_('Maximum automatic boot bounces'),'policy'); bootMax.datatype='range(1,10)'; bootMax.retain=true; bootMax.depends('boot_bounce','1');
 		var alertHeading=add('recovery',form.DummyValue,'_local_alert_heading','');
 		alertHeading.cfgvalue=function(){return '';};

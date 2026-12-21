@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+#include <optional>
 #include <string>
 
 enum class RecoveryPhase {
@@ -67,6 +69,27 @@ inline bool boot_bounce_allowed(const BootBounceGate& g) {
 		g.conclusive && g.connectivity_lost && !g.busy &&
 		g.attempts < g.maximum_attempts && g.seconds_since_ready >= g.delay_seconds;
 }
+
+class BootBounceWindow {
+public:
+	using Clock = std::chrono::steady_clock;
+	bool arm(Clock::time_point now) {
+		if(since) return false;
+		since=now;
+		return true;
+	}
+	bool cancel() {
+		if(!since) return false;
+		since.reset();
+		return true;
+	}
+	long long elapsed(Clock::time_point now) const {
+		return since?std::chrono::duration_cast<std::chrono::seconds>(now-*since).count():0;
+	}
+	bool pending() const { return since.has_value(); }
+private:
+	std::optional<Clock::time_point> since;
+};
 
 class RecoveryMachine {
 public:
