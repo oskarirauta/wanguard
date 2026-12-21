@@ -332,6 +332,22 @@ function outageEvidence(event) {
 	return checks.join(' · ');
 }
 
+function trafficLoadLabel(load) {
+	return ({ idle: _('Idle'), low: _('Low use'), moderate: _('Moderate use'),
+		busy: _('Heavy use'), high: _('High utilization') })[load && load.level] || _('Unknown');
+}
+
+function trafficLoadText(load) {
+	if (!load || !load.download || !load.upload) return trafficLoadLabel(load);
+	function direction(sample) {
+		return sample.observed_peak_bps ? _('%s / %s observed peak').format(
+			rateText(sample.bps), rateText(sample.observed_peak_bps)) :
+			_('%s · peak not learned').format(rateText(sample.bps));
+	}
+	return _('%s · Download: %s · Upload: %s').format(
+		trafficLoadLabel(load), direction(load.download), direction(load.upload));
+}
+
 function outageTimeline(incident, history) {
 	var lines = [], neighborReturnedAt;
 	history.forEach(function(event) {
@@ -348,6 +364,10 @@ function outageTimeline(incident, history) {
 		var text = started ? [eventLabel(type), outageEvidence(event)].filter(Boolean).join(' · ') :
 			recovered ? eventLabel(type) : outageObservationText(detail);
 		lines.push({ time: observedAt, text: text, stage: detail.stage });
+		if (started && detail.traffic_before)
+			lines.push({ time: observedAt, text: _('Load before first failure: %s').format(trafficLoadText(detail.traffic_before)) });
+		if (started && detail.traffic_during)
+			lines.push({ time: observedAt, text: _('Load at confirmation: %s').format(trafficLoadText(detail.traffic_during)) });
 	});
 	return lines.sort(function(a, b) { return a.time - b.time; }).map(function(line) {
 		var offset = line.time - neighborReturnedAt;
@@ -467,7 +487,9 @@ function periodicityLabel(value) {
 
 function diagnosisLabel(value) {
 	var diagnoses = {
-		healthy: _('Healthy'), connectivity_probe_suspected: _('Probe failure awaiting confirmation'), gateway_unreachable: _('Gateway unreachable'),
+		healthy: _('Healthy'), icmp_packet_loss: _('ICMP packet loss · connection online'),
+		icmp_packet_loss_repeated: _('Repeated ICMP packet loss · connection online'),
+		connectivity_probe_suspected: _('Probe failure awaiting confirmation'), gateway_unreachable: _('Gateway unreachable'),
 		upstream_unreachable: _('External connectivity unavailable'), dns_degraded: _('DNS degraded'),
 		interface_down: _('WAN interface down'), no_ipv4: _('No WAN IPv4 address'),
 		no_default_route: _('No default route'), starting: _('Waiting for measurements'),
@@ -562,6 +584,9 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		E('div', { 'class': 'wanguard-status-meta' }, [
 			E('div', {}, [E('span', { 'class': 'wanguard-meta-label' }, _('Monitoring')), wanguardUI.monitorCapsule(status.paused ? _('Paused') : status.monitor_enabled ? _('Running') : _('Disabled'), status.paused ? 'paused' : status.monitor_enabled ? 'running' : 'disabled')]),
 			E('div', {}, [E('span', { 'class': 'wanguard-meta-label' }, _('Latest check')), E('strong', {}, fresh ? currentTime : _('Stale · %s').format(currentTime))]),
+			status.traffic_load && status.traffic_load.level !== 'unknown' ?
+				E('div', {}, [E('span', {'class':'wanguard-meta-label'}, _('WAN load')),
+					E('strong', {}, trafficLoadLabel(status.traffic_load))]) : null,
 			E('div', {}, [E('label', { 'class': 'wanguard-meta-label', 'for': 'wanguard-summary-period' }, _('Summary period')), (function() { var select = E('select', { 'id': 'wanguard-summary-period', 'change': function(ev) { selectedWindow = ev.target.value; if (refreshWanguardView) refreshWanguardView(); } }, ['1h','12h','24h','7d','session','all'].map(function(key) {
 				return E('option', { 'value': key }, windowLabel(key));
 			})); select.value = selectedWindow; return select; })()])
@@ -788,15 +813,22 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 		E('tr', {}, [E('th', {}, _('Receive / transmit rate')), E('td', {}, rateText(status.rx_bps) + ' / ' + rateText(status.tx_bps))])
 	];
 	diagnosticTables.push(E('h4', {}, _('Interface and routing')), E('table', { 'class': 'table wanguard-table' }, interfaceRows));
+	var icmpSummary = Array.isArray(facts.ping_tests) && facts.ping_tests.length && facts.icmp_timeout_seconds != null ?
+		_('ICMP: %s timeout · %d replies · %d timed out').format(durationText(facts.icmp_timeout_seconds),
+			facts.icmp_replies || 0, facts.icmp_timeouts || 0) : null;
+	if (icmpSummary && facts.icmp_reply_average_rtt_ms != null)
+		icmpSummary += ' · ' + _('Average reply RTT: %s').format(rttText(facts.icmp_reply_average_rtt_ms));
 	probeTable(_('ICMP measurements'), facts.ping_tests, _('Target'));
 	probeTable(_('DNS measurements'), facts.dns_tests, _('Resolver'));
 	var daemonVersion = typeof status.version === 'string' && status.version.trim() ?
 		_('WanGuard version: %s').format(status.version) : null;
 	var diagnostics = E('details', {}, [E('summary', {}, _('Detailed diagnostics')), E('div', {}, [
-		E('p', {}, [_('Last completed check: '), currentTime, ' — ', diagnosisLabel(status.last_check_diagnosis), ' — ', confidence]),
-		daemonVersion ? E('p', { 'class': 'cbi-value-description' }, E('small', {}, daemonVersion)) : null,
+		E('p', {}, [_('Last completed check: '), currentTime, ' — ', diagnosisLabel(status.last_check_diagnosis), ' — ', confidence,
+			daemonVersion ? E('span', {style:'display:block'}, daemonVersion) : null]),
+		status.traffic_load ? E('p', {}, _('WAN load (30 s): %s').format(trafficLoadText(status.traffic_load))) : null,
+		icmpSummary ? E('p', { 'class': 'cbi-value-description' }, icmpSummary) : null,
 		diagnosticTables.length ? wanguardUI.diagnosticGroups(diagnosticTables) : E('p', {}, _('No measurement details available.')),
-		copyControl(_('Copy diagnostics'), function() { return [daemonVersion, 'Interface: ' + (facts.l3_device || 'unknown'), 'Physical link: ' + (facts.physical_carrier_known ? facts.physical_carrier ? 'connected' : 'disconnected' : 'unknown'), 'IPv4: ' + (addresses || 'unavailable'), 'Gateway: ' + (facts.gateway || 'unavailable'), 'Gateway neighbor: ' + neighborText(neighbor, facts), 'ICMP: ' + (facts.ping_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; '), 'DNS: ' + (facts.dns_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; ')].filter(Boolean).join('\n'); }), ' ',
+		copyControl(_('Copy diagnostics'), function() { return [daemonVersion, icmpSummary, status.traffic_load ? _('WAN load (30 s): %s').format(trafficLoadText(status.traffic_load)) : null, 'Interface: ' + (facts.l3_device || 'unknown'), 'Physical link: ' + (facts.physical_carrier_known ? facts.physical_carrier ? 'connected' : 'disconnected' : 'unknown'), 'IPv4: ' + (addresses || 'unavailable'), 'Gateway: ' + (facts.gateway || 'unavailable'), 'Gateway neighbor: ' + neighborText(neighbor, facts), 'ICMP: ' + (facts.ping_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; '), 'DNS: ' + (facts.dns_tests || []).map(function(p) { return (p.target || '?') + ' ' + (p.success ? 'OK ' + p.duration_ms + ' ms' : p.timed_out ? 'timeout' : p.error || 'failed'); }).join('; ')].filter(Boolean).join('\n'); }), ' ',
 		copyControl(_('Copy JSON'), function() { return JSON.stringify(facts, null, 2); })
 	])]);
 	var outageDetails = E('details', {}, [E('summary', {}, _('Outage history (%d retained)').format(incidents.length)), incidents.length ? E('table', { 'class': 'table wanguard-table' }, outageTableRows) : E('p', {}, _('No confirmed outages are available for this period.')),

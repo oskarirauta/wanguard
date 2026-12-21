@@ -26,7 +26,7 @@ $(OBJS_DIR)/snapshots.o: src/snapshots.cpp src/snapshots.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 $(OBJS_DIR)/main.o: src/main.cpp Makefile src/monitor.hpp usage/include/usage.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
-$(OBJS_DIR)/monitor.o: src/monitor.cpp Makefile src/monitor.hpp src/recovery.hpp src/lifecycle.hpp src/startup.hpp src/periodicity.hpp src/outage_statistics.hpp src/coverage.hpp src/config_bootstrap.hpp src/persistent_history.hpp src/arp_keepalive.hpp
+$(OBJS_DIR)/monitor.o: src/monitor.cpp Makefile src/monitor.hpp src/recovery.hpp src/lifecycle.hpp src/startup.hpp src/periodicity.hpp src/outage_statistics.hpp src/coverage.hpp src/traffic_load.hpp src/config_bootstrap.hpp src/persistent_history.hpp src/arp_keepalive.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
 $(OBJS_DIR)/probes.o: src/probes.cpp Makefile src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c -o $@ $<
@@ -42,6 +42,9 @@ $(OBJS_DIR)/diagnosis-test: tests/diagnosis.cpp src/diagnosis.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
 
 $(OBJS_DIR)/recovery-test: tests/recovery.cpp src/recovery.hpp
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
+
+$(OBJS_DIR)/traffic-load-test: tests/traffic_load.cpp src/traffic_load.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
 
 $(OBJS_DIR)/neighbor-test: tests/neighbor.cpp src/neighbor.cpp src/neighbor.hpp
@@ -85,9 +88,10 @@ test-luci:
 $(OBJS_DIR)/probes-test: tests/probes.cpp src/probes.cpp src/probes.hpp src/dns_wire.hpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/probes.cpp src/probes.cpp
 
-test: $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-test $(OBJS_DIR)/neighbor-test $(OBJS_DIR)/lifecycle-test $(OBJS_DIR)/startup-test $(OBJS_DIR)/periodicity-test $(OBJS_DIR)/outage-statistics-test $(OBJS_DIR)/coverage-test $(OBJS_DIR)/config-bootstrap-test $(OBJS_DIR)/snapshots-test
+test: $(OBJS_DIR)/traffic-load-test $(OBJS_DIR)/diagnosis-test $(OBJS_DIR)/probes-test $(OBJS_DIR)/recovery-test $(OBJS_DIR)/neighbor-test $(OBJS_DIR)/lifecycle-test $(OBJS_DIR)/startup-test $(OBJS_DIR)/periodicity-test $(OBJS_DIR)/outage-statistics-test $(OBJS_DIR)/coverage-test $(OBJS_DIR)/config-bootstrap-test $(OBJS_DIR)/snapshots-test
 	$(OBJS_DIR)/snapshots-test
 	$(OBJS_DIR)/diagnosis-test
+	$(OBJS_DIR)/traffic-load-test
 	$(OBJS_DIR)/probes-test
 	$(OBJS_DIR)/recovery-test
 	$(OBJS_DIR)/neighbor-test

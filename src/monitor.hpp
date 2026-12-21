@@ -16,6 +16,7 @@
 #include "startup.hpp"
 #include "periodicity.hpp"
 #include "outage_statistics.hpp"
+#include "traffic_load.hpp"
 #include "coverage.hpp"
 #include "arp_keepalive.hpp"
 
@@ -80,6 +81,10 @@ private:
     std::time_t pause_wall_started = 0;
     int pause_duration_seconds = 0;
     CoverageTracker coverage;
+    TrafficLoad traffic_load;
+    std::string traffic_device;
+    TrafficLoad::Clock::time_point next_traffic_sample{};
+    JSON traffic_before_check, traffic_before_suspicion;
     PersistentCoverageTimeline persistent_coverage;
     PersistentCoverageTimeline session_coverage;
     std::string session_id;
@@ -121,6 +126,7 @@ private:
     bool outage_connectivity_loss = false;
     bool connectivity_lost = false, dns_problem = false;
     int failures = 0, successes = 0, recoveries = 0, outages = 0;
+    unsigned int icmp_loss_streak = 0;
     RecoveryMachine recovery_machine;
     ProbeOutageConfirmation probe_outage_confirmation;
     bool begin_interface_bounce(const std::string& detail);

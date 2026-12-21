@@ -103,7 +103,7 @@ state-change events copy that check snapshot into history. Current checks are:
 | Default route | IPv4 default route in that netifd status | A `0.0.0.0` target with mask `0` or `0.0.0.0` is the default route. An available route list with no default is a connectivity failure; a missing/unusable route list is inconclusive. |
 | Gateway | Native ICMP echo to the netifd-reported next hop | A non-response is recorded without attributing its cause. |
 | Gateway neighbor | Kernel rtnetlink snapshots and notifications for the current or last-known IPv4 gateway and L3 device | `missing` means the table has no matching entry, `FAILED` means validation failed, and `STALE` is a cached entry. Neighbor observations never independently trigger recovery. |
-| Upstream | Native ICMP echoes to configured IPv4 targets, bound to the reported layer-3 device | One reachable target is sufficient for ICMP reachability. |
+| Upstream | Native ICMP echoes to configured IPv4 targets, bound to the reported layer-3 device | One reachable target is sufficient for ICMP reachability. Individual timeouts are retained as diagnostics, including when another target answers. |
 | Router DNS | Native UDP DNS query through the configured local resolver | Diagnoses the router's local DNS path. |
 | External DNS | Native UDP DNS query to configured IPv4 servers, bound to the WAN device | Tests DNS without depending on the local resolver cache. |
 
@@ -118,8 +118,10 @@ and all external DNS probes is a connectivity outage. If DNS succeeds while
 available upstream ICMP probes receive no replies, the monitor reports
 `upstream_icmp_unresponsive` and does not trigger WAN recovery. A failed
 gateway ping does not imply an outage when upstream probes work; it is reported
-as `gateway_icmp_unresponsive`. These labels report the measurement without
-presuming ICMP filtering as the cause. DNS-only failures are recorded and can
+as `gateway_icmp_unresponsive`. When external ICMP and DNS still work, individual ICMP timeouts are
+reported as probe loss. Consecutive affected checks are identified separately.
+Both count as available time and cancel any pending automatic WAN bounce.
+These labels report the measurement without presuming ICMP filtering as the cause. DNS-only failures are recorded and can
 alarm, but recovery for them is separately opt-in
 (`recovery.policy.on_dns_failure`, off by default).
 
@@ -207,3 +209,15 @@ The repository builds an OpenWrt package with a procd init script, UCI defaults,
 ubus ACL policy, and a LuCI application. The Makefile.inc files are used for the
 standalone C++ build. `common_cpp` includes rva/tsl paths for its optional
 headers, but the common sources used here do not require either library.
+
+
+## Passive WAN load
+
+WanGuard samples WAN interface byte counters every five seconds and classifies
+roughly 30 seconds of traffic. It uses two sustained intervals to learn an
+observed peak in each direction without running a speed test. Idle learning
+uses only successful measurements below 128 kbit/s in both directions. The
+lower quartile of recent quiet windows lets a lower baseline replace an
+overestimate. Estimates belong to the daemon session and the observed device.
+The first failed probe and the confirming probe retain their own load context
+in the outage event. Load is diagnostic context and never a recovery gate.

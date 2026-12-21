@@ -142,10 +142,31 @@ std::string session_identifier(std::int64_t wall_ms) {
 	static std::atomic<unsigned long long> sequence{0};
 	return std::to_string(wall_ms) + "-" + std::to_string(static_cast<long long>(getpid())) + "-" + std::to_string(++sequence);
 }
-uint64_t counter(const std::string& device, const char* name) {
-	if(device.empty() || device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")!=std::string::npos) return 0;
+std::optional<uint64_t> read_counter(const std::string& device, const char* name) {
+	if(device.empty() || device.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")!=std::string::npos) return std::nullopt;
 	std::ifstream f("/sys/class/net/"+device+"/statistics/"+name);
-	uint64_t value=0; f>>value; return value;
+	uint64_t value;
+	if(f>>value) return value;
+	return std::nullopt;
+}
+uint64_t counter(const std::string& device, const char* name) {
+	return read_counter(device,name).value_or(0);
+}
+JSON traffic_json(const TrafficLoad& load, TrafficLoad::Clock::time_point now) {
+	JSON value;
+	auto sample=load.sample(now);
+	value["level"]=sample?sample->level:"unknown";
+	if(!sample) return value;
+	value["sample_age_ms"]=std::chrono::duration_cast<std::chrono::milliseconds>(now-sample->at).count();
+	value["window_seconds"]=30;
+	for(size_t index=0;index<2;++index) {
+		JSON direction;
+		direction["bps"]=sample->bps[index];
+		if(sample->observed_peak_bps[index]>0) direction["observed_peak_bps"]=sample->observed_peak_bps[index];
+		if(sample->idle_bps[index]>0) direction["idle_bps"]=sample->idle_bps[index];
+		value[index==0?"download":"upload"]=direction;
+	}
+	return value;
 }
 std::int64_t wall_time_ms() {
 	return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -402,10 +423,14 @@ bool Monitor::reload(std::string& error) {
 
 	const bool was_enabled=cfg.enabled;
 	const bool changed_interface=cfg.wan!=candidate.wan;
+	if(changed_interface) { traffic_load={}; traffic_device.clear(); }
+	else traffic_load.reset_window();
+	traffic_before_suspicion=JSON();
 	if(cfg.persistent_history_path!=candidate.persistent_history_path)
 		persistent_history_warning=false;
 	cancel_boot_bounce("configuration_reloaded");
 	probe_outage_confirmation.reset();
+	icmp_loss_streak=0;
 	cfg=std::move(candidate);
 	configuration_initialized=true;
 	++config_generation;
@@ -703,7 +728,10 @@ bool Monitor::pause(const std::string& reason,int duration_seconds,std::string& 
 	auto now=std::chrono::steady_clock::now();
 	++config_generation;
 	cancel_boot_bounce("monitor_paused");
+	traffic_load.reset_window();
+	traffic_before_suspicion=JSON();
 	probe_outage_confirmation.reset();
+	icmp_loss_streak=0;
 	paused=true; pause_reason=reason; pause_started=now; pause_wall_started=std::time(nullptr); pause_duration_seconds=duration_seconds;
 	pause_deadline=duration_seconds?now+std::chrono::seconds(duration_seconds):std::chrono::steady_clock::time_point{};
 	transition_coverage(CoverageState::planned_pause,now);
@@ -803,6 +831,7 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg,
 	JSON ping_tests(std::vector<JSON>{}), dns_tests(std::vector<JSON>{});
 	if(can_probe) {
 		f.gateway_probe_available=gw.available; f.gateway_ping=gw.success;
+		if(gw.available && gw.timed_out) ++f.icmp_timeouts;
 		ping_tests.append(gateway_probe);
 		std::istringstream targets(cfg.ping_targets); std::string target; int count=0; bool all_available=true;
 		while(count<3 && targets>>target) {
@@ -811,6 +840,7 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg,
 			f.upstream_probe_available=f.upstream_probe_available||p.available;
 			all_available=all_available&&p.available;
 			f.upstream_ping=f.upstream_ping||p.success;
+			if(p.available && p.timed_out) ++f.icmp_timeouts;
 			ping_tests.append(probe_json("icmp_echo_upstream",target,device,p));
 		}
 		f.upstream_probe_set_complete=count>0 && all_available;
@@ -833,6 +863,17 @@ Monitor::ProbeSnapshot Monitor::collect(const JSON& wan,const Config& cfg,
 	s["upstream_probe_available"]=f.upstream_probe_available; s["upstream_probe_set_complete"]=f.upstream_probe_set_complete; s["upstream_reachable"]=f.upstream_ping;
 	s["local_dns_probe_available"]=f.local_dns_available; s["external_dns_probe_available"]=f.external_dns_available; s["external_dns_set_complete"]=f.external_dns_set_complete;
 	s["local_dns_resolves"]=f.local_dns; s["external_dns_resolves"]=f.external_dns;
+	long long icmp_rtt_total_ms=0;
+	int icmp_replies=0;
+	for(const auto& probe:ping_tests) {
+		if(!probe["success"].to_bool()) continue;
+		icmp_rtt_total_ms+=probe["duration_ms"].to_number();
+		++icmp_replies;
+	}
+	s["icmp_timeout_seconds"]=cfg.timeout;
+	s["icmp_timeouts"]=f.icmp_timeouts;
+	s["icmp_replies"]=icmp_replies;
+	if(icmp_replies) s["icmp_reply_average_rtt_ms"]=static_cast<double>(icmp_rtt_total_ms)/icmp_replies;
 	s["ping_tests"]=ping_tests; s["dns_tests"]=dns_tests;
 	Diagnosis result=classify_wan(f);
 	out.diagnosis=result; out.checks=s;
@@ -924,9 +965,17 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		}
 	}
 	const Diagnosis observed=probe_outage_confirmation.observe(result.diagnosis);
+	const bool online_with_loss=observed.conclusive && !observed.connectivity_lost &&
+		result.checks["icmp_timeouts"].to_number()>0;
+	if(!online_with_loss) icmp_loss_streak=0;
+	else if(icmp_loss_streak<2) ++icmp_loss_streak;
 	first_check_completed=true;
 	if(!result.gateway_target.address.empty()) last_gateway=result.gateway_target;
 	diagnosis=observed.code; diagnosis_reason=observed.reason;
+	if(icmp_loss_streak>=2 && diagnosis=="icmp_packet_loss") {
+		diagnosis="icmp_packet_loss_repeated";
+		diagnosis_reason="ICMP timeouts occurred in consecutive checks while external reachability still worked.";
+	}
 	diagnosis_confidence=observed.confidence; diagnosis_conclusive=observed.conclusive;
 	last_check_available=true; last_check_walltime=std::time(nullptr); last_check_monotime=std::chrono::steady_clock::now();
 	last_check_diagnosis=diagnosis; last_check_reason=diagnosis_reason;
@@ -943,6 +992,13 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		previous_sample_conclusive = true;
 	}
 	std::string device=result.checks["l3_device"].to_string();
+	if(!device.empty() && device!=traffic_device) {
+		traffic_load={};
+		traffic_device=device;
+		next_traffic_sample={};
+	}
+	if(observed.code=="connectivity_probe_suspected") traffic_before_suspicion=traffic_before_check;
+	else if(!observed.connectivity_lost) traffic_before_suspicion=JSON();
 	if(device!=previous_device) { have_previous_counters=false; rx_bps=0; tx_bps=0; previous_device=device; }
 	if(!have_previous_counters) { rx_bps=0; tx_bps=0; }
 	if(result.ubus_ok && !device.empty()) {
@@ -955,7 +1011,9 @@ void Monitor::apply(const ProbeSnapshot& result) {
 	} else {
 		have_previous_counters=false; rx_bps=0; tx_bps=0;
 	}
-	JSON s=result.checks; s["rx_bps"]=rx_bps; s["tx_bps"]=tx_bps; checks=s;
+	JSON s=result.checks;
+	if(online_with_loss) s["icmp_loss_repeated"]=icmp_loss_streak>=2;
+	s["rx_bps"]=rx_bps; s["tx_bps"]=tx_bps; checks=s;
 	if (observed.code!="connectivity_probe_suspected")
 		diagnostics.observe(snapshots::phase(observed, diagnostics.state()), result.diagnostic_sample);
 	JSON original_diagnosis; original_diagnosis["diagnosis"]=diagnosis;
@@ -988,6 +1046,11 @@ void Monitor::apply(const ProbeSnapshot& result) {
 		incident["condition_epoch"]=static_cast<unsigned long long>(outage_condition_epoch); incident["context_known"]=true;
 		arp_keepalive.observe_outage(outage_statistics.active_id(), diagnosis, wall_now_ms);
 		incident["reason"]=diagnosis_reason; incident["monotonic_elapsed_ms"]=start_elapsed;
+		const bool probe_outage=diagnosis=="gateway_unreachable" || diagnosis=="upstream_unreachable";
+		incident["traffic_before"]=probe_outage && traffic_before_suspicion.type()==JSON::OBJECT ?
+			traffic_before_suspicion : traffic_before_check;
+		incident["traffic_during"]=traffic_json(traffic_load,metric_now);
+		traffic_before_suspicion=JSON();
 		event("diagnostic_outage_started",incident.dump_minified());
 	} else if(outage_transition==OutageTransition::recovered) {
 		const auto& incident=outage_statistics.records().back();
@@ -1138,6 +1201,7 @@ bool Monitor::begin_interface_bounce(const std::string& trigger) {
 	bounce_trigger=trigger;
 	bounce_down_acknowledged=false;
 	probe_outage_confirmation.reset();
+	icmp_loss_streak=0;
 	if(trigger=="boot_bounce") { ++boot_bounce_attempts; boot_bounce_window.cancel(); }
 	else cancel_boot_bounce("another_recovery_action");
 	outage_statistics.mark_unknown();
@@ -1259,6 +1323,14 @@ void Monitor::tick() {
 	}
 	const bool may_measure=cfg.enabled && !paused && shutdown_ready() && phase!=RecoveryPhase::requesting_reboot && phase!=RecoveryPhase::requesting_down &&
 		phase!=RecoveryPhase::waiting_up && phase!=RecoveryPhase::requesting_up;
+	if(may_measure && !traffic_device.empty() && now>=next_traffic_sample) {
+		next_traffic_sample=now+std::chrono::seconds(5);
+		auto rx=read_counter(traffic_device,"rx_bytes"), tx=read_counter(traffic_device,"tx_bytes");
+		if(rx && tx) traffic_load.observe(now,{*rx,*tx},
+			coverage.state()==CoverageState::available && recovery_machine.phase()==RecoveryPhase::idle &&
+			now-last_check_monotime<=std::chrono::seconds(cfg.interval+5));
+		else traffic_load.reset_window();
+	}
 	const bool track_neighbor=may_measure && outage_statistics.active() && evidence_outage_id;
 	const JSON& last_checks=checks;
 	const bool using_last_gateway=track_neighbor &&
@@ -1275,6 +1347,7 @@ void Monitor::tick() {
 			if(may_measure && worker_generation==config_generation && !stop_signal) {
 				cancel_boot_bounce("probe_worker_failed");
 				probe_outage_confirmation.reset();
+				icmp_loss_streak=0;
 				recovery_machine.verification_unknown_sample();
 				++condition_epoch;
 				if(coverage.state()!=CoverageState::planned_wan_bounce) transition_coverage(CoverageState::unknown,now);
@@ -1297,6 +1370,7 @@ void Monitor::tick() {
 	if(!may_measure || stop_signal || !shutdown_ready() || recovery_call_pending) return;
 	if(startup_grace_remaining_seconds(started,std::chrono::steady_clock::now(),cfg.startup_grace)>0) return;
 	if(!worker_active && !status_pending && std::chrono::steady_clock::now()>=next_check) {
+		traffic_before_check=traffic_json(traffic_load,std::chrono::steady_clock::now());
 		status_pending=true;
 		const auto generation=config_generation;
 		const auto interface=cfg.wan;
@@ -1328,6 +1402,7 @@ JSON Monitor::status() const {
     auto now=std::chrono::steady_clock::now();
 	const auto status_wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	j["status_at_ms"] = status_wall_ms;
+	j["traffic_load"]=traffic_json(traffic_load,now);
 	long long last_check_age=last_check_available?std::max<long long>(0,std::chrono::duration_cast<std::chrono::seconds>(now-last_check_monotime).count()):-1;
 	const bool check_data_stale=coverage.state()==CoverageState::planned_wan_bounce || paused || !cfg.enabled || !last_check_available || diagnosis=="starting" || last_check_age>cfg.interval;
 	j["confidence"]=(paused || !cfg.enabled)?"inconclusive":diagnosis_confidence;

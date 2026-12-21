@@ -86,6 +86,12 @@ int main() {
 		{ "upstream ICMP unanswered while DNS works", icmp_blocked, "upstream_icmp_unresponsive", false, false, "confirmed" },
 		{ "gateway ICMP unanswered while upstream works", gateway_icmp_blocked, "gateway_icmp_unresponsive", false, false, "confirmed" },
 		{ "point-to-point route without a gateway", no_gateway, "upstream_unreachable", true, false, "confirmed" },
+		{ "one ICMP timeout under load while upstream ICMP and DNS work", []{
+			auto f=healthy_base(); f.icmp_timeouts=1; return f;
+		}(), "icmp_packet_loss", false, false, "confirmed" },
+		{ "gateway timeout under load while upstream ICMP and DNS work", []{
+			auto f=healthy_base(); f.gateway_ping=false; f.icmp_timeouts=1; return f;
+		}(), "icmp_packet_loss", false, false, "confirmed" },
 		{ "healthy", healthy_base(), "healthy", false, false, "confirmed" }
 	};
 

@@ -15,6 +15,7 @@ struct DiagnosisFacts {
 	bool upstream_ping = false;
 	bool upstream_probe_available = false;
 	bool upstream_probe_set_complete = false;
+	int icmp_timeouts = 0;
 	bool local_dns = false;
 	bool local_dns_available = false;
 	bool external_dns = false;
@@ -113,6 +114,8 @@ inline Diagnosis classify_wan(const DiagnosisFacts& f) {
 		return { "upstream_icmp_unresponsive", "DNS works, but none of the configured upstream ICMP targets answered. Filtering, loss, or target-specific behavior may explain the result.", false, false };
 	if (f.external_dns && f.upstream_ping && !f.upstream_probe_set_complete)
 		return { "upstream_icmp_partial", "An upstream ICMP target answered, but at least one other configured target probe was unavailable.", false, false, true, "partial" };
+	if (f.external_dns && f.upstream_ping && f.icmp_timeouts>0)
+		return { "icmp_packet_loss", "Some ICMP probes timed out while external ICMP and DNS still worked. The cause of the missing replies is unknown.", false, false };
 	if (f.external_dns && f.gateway_configured && f.gateway_probe_available && !f.gateway_ping)
 		return { "gateway_icmp_unresponsive", "Upstream probes and DNS work, but the gateway did not answer ICMP. This alone does not establish a gateway fault.", false, false };
 	if (f.external_dns)
