@@ -29,6 +29,7 @@ public:
 		if(!points.empty() && (now-points.back().at>8s ||
 		    bytes[0]<points.back().bytes[0] || bytes[1]<points.back().bytes[1]))
 			reset_window();
+		if(learn && !first_healthy_sample) first_healthy_sample=now;
 		points.push_back({now,bytes,learn});
 		while(points.size()>1 && now-points[1].at>=30s) points.pop_front();
 		if(points.size()>2 && points.back().learn && points[points.size()-2].learn &&
@@ -42,7 +43,8 @@ public:
 		}
 		if(now-points.front().at<30s) return;
 		auto bps=rate(points.front(),points.back());
-		if(learn && bps[0]<=idle_ceiling && bps[1]<=idle_ceiling &&
+		if(first_healthy_sample && points.front().at-*first_healthy_sample>=3min &&
+		    learn && bps[0]<=idle_ceiling && bps[1]<=idle_ceiling &&
 		    now-last_quiet>=30s && std::all_of(points.begin(),points.end(),[](const auto& p){return p.learn;})) {
 			last_quiet=now;
 			for(size_t i=0;i<2;++i) {
@@ -82,6 +84,7 @@ private:
 	static constexpr double idle_ceiling=128000;
 	std::deque<Point> points;
 	std::array<std::deque<double>,2> quiet;
+	std::optional<Clock::time_point> first_healthy_sample;
 	Clock::time_point last_quiet{};
 	Rates peaks{},idle{};
 	std::optional<Sample> latest;

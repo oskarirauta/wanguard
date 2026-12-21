@@ -17,6 +17,8 @@ int main() {
 		}
 		return *load.sample(now);
 	};
+	auto startup_quiet=run(35,0,0);
+	assert(startup_quiet.idle_bps[0]==0 && std::string_view(startup_quiet.level)!="idle");
 	auto streaming=run(24,4000000,200000);
 	assert(streaming.idle_bps[0]==0 && std::string_view(streaming.level)!="idle");
 	auto quiet=run(25,64000,32000);
