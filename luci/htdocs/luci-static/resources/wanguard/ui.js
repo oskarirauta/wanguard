@@ -170,22 +170,43 @@ function groupArpCycles(records, configuredRequests) {
 	});
 }
 
-function latestOutageNote(outages, fromMs, untilMs, formatDuration) {
-	var records = outages.recent_incidents;
+function wanLoadLabel(load) {
+	return ({ idle: _('Idle'), low: _('Low use'), moderate: _('Moderate use'),
+		busy: _('Heavy use'), high: _('High utilization') })[load && load.level] || _('Unknown');
+}
+
+function wanLoadTone(level) {
+	if (level === 'high') return 'warning';
+	if (level === 'low' || level === 'moderate' || level === 'busy') return 'good';
+	return 'neutral';
+}
+
+function latestOutageRecord(outages, fromMs, untilMs) {
+	var records = (outages || {}).recent_incidents;
 	if (!Array.isArray(records) || !records.length) return null;
 	var incident = records[records.length - 1];
 	var start = Number(incident.started_at_ms);
 	if (!(start > 0) || start > untilMs) return null;
 	var active = outages.active_outage && !incident.recovered;
 	if (start < fromMs && !active && !(incident.ended_at_ms >= fromMs)) return null;
+	return { incident: incident, start: start, active: active };
+}
 
-	var parts = [_('Latest outage started %s').format(new Date(start).toLocaleString())];
-	var duration = incident.observed_duration_seconds;
+function latestOutageText(outages, fromMs, untilMs, formatDuration) {
+	var found = latestOutageRecord(outages, fromMs, untilMs);
+	if (!found) return null;
+	var parts = [_('Latest outage started %s').format(new Date(found.start).toLocaleString())];
+	var duration = found.incident.observed_duration_seconds;
 	if (duration != null && Number.isFinite(Number(duration)))
 		parts.push(_('Observed duration: %s').format(formatDuration(duration)));
-	if (active) parts.push(_('Ongoing'));
-	else if (!incident.recovered) parts.push(_('Recovery not observed'));
-	return E('p', { 'class': 'cbi-value-description' }, parts.join(' · '));
+	if (found.active) parts.push(_('Ongoing'));
+	else if (!found.incident.recovered) parts.push(_('Recovery not observed'));
+	return parts.join(' · ');
+}
+
+function latestOutageNote(outages, fromMs, untilMs, formatDuration) {
+	var text = latestOutageText(outages, fromMs, untilMs, formatDuration);
+	return text ? E('p', { 'class': 'cbi-value-description' }, text) : null;
 }
 
 function rateText(bitsPerSecond) {
@@ -199,6 +220,10 @@ function rateText(bitsPerSecond) {
 
 return baseclass.extend({
 	rateText: rateText,
+	wanLoadLabel: wanLoadLabel,
+	wanLoadTone: wanLoadTone,
+	latestOutageRecord: latestOutageRecord,
+	latestOutageText: latestOutageText,
 	latestOutageNote: latestOutageNote,
 	availabilityTableRows: availabilityTableRows,
 	diagnosticGroups: diagnosticGroups,
