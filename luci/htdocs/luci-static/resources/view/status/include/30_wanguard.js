@@ -159,6 +159,8 @@ return baseclass.extend({
 		var outages = status.diagnostic_outages || {};
 		var coverage = status.coverage || {};
 
+		var period = outages.scope === 'current_daemon_session' ? _('Current daemon session') : _('All available history');
+		var load = status.traffic_load;
 		var availability = coverage.connectivity_availability_percent != null ? formatPercent(coverage.connectivity_availability_percent) : _('Unknown');
 		var uptimeValue = uptime ? coarseDuration(uptime.seconds) : _('—');
 		var uptimeNote = uptime ? _('since %s').format(formatTime(latestConnected.time)) :
@@ -173,14 +175,17 @@ return baseclass.extend({
 					diagnosisBadge(status)
 				]),
 				E('div', { 'class': 'wanguard-hero-kpis' }, [
-					wanguardUI.kpi(_('Availability'), availability),
+					wanguardUI.kpi(_('Availability'), availability, period),
 					wanguardUI.kpi(_('Uptime'), uptimeValue, uptimeNote),
-					wanguardUI.kpi(_('Outages'), String(outages.confirmed_outages || 0), outageNote),
+					wanguardUI.kpi(_('Outages'), String(outages.confirmed_outages || 0), period + ' · ' + outageNote),
 					E('div', { 'class': 'wanguard-kpi' }, [
 						E('div', { 'class': 'wanguard-kpi-title' }, _('ARP keepalive')),
 						E('div', {}, arpPill(status) || _('Not reported'))
 					])
 				]),
+				wanguardUI.latestOutageNote(outages, 0, Infinity, formatDuration),
+				load && load.download && load.upload ? E('p', {}, _('WAN load (%d s) · Download %s · Upload %s').format(
+					load.window_seconds, wanguardUI.rateText(load.download.bps), wanguardUI.rateText(load.upload.bps))) : null,
 				outages.active_outage ? E('p', { 'class': 'alert-message' }, _('Active outage: %s so far').format(formatDuration(outages.active_duration_seconds))) : null
 			])
 		]);

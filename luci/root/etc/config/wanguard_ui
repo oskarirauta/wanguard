@@ -1,0 +1,2 @@
+config preferences 'overview'
+	option summary_period '24h'

@@ -170,7 +170,36 @@ function groupArpCycles(records, configuredRequests) {
 	});
 }
 
+function latestOutageNote(outages, fromMs, untilMs, formatDuration) {
+	var records = outages.recent_incidents;
+	if (!Array.isArray(records) || !records.length) return null;
+	var incident = records[records.length - 1];
+	var start = Number(incident.started_at_ms);
+	if (!(start > 0) || start > untilMs) return null;
+	var active = outages.active_outage && !incident.recovered;
+	if (start < fromMs && !active && !(incident.ended_at_ms >= fromMs)) return null;
+
+	var parts = [_('Latest outage started %s').format(new Date(start).toLocaleString())];
+	var duration = incident.observed_duration_seconds;
+	if (duration != null && Number.isFinite(Number(duration)))
+		parts.push(_('Observed duration: %s').format(formatDuration(duration)));
+	if (active) parts.push(_('Ongoing'));
+	else if (!incident.recovered) parts.push(_('Recovery not observed'));
+	return E('p', { 'class': 'cbi-value-description' }, parts.join(' · '));
+}
+
+function rateText(bitsPerSecond) {
+	var n = Number(bitsPerSecond);
+	if (!Number.isFinite(n)) return _('Unknown');
+	if (Math.abs(n) >= 1e9) return (n / 1e9).toFixed(1) + ' Gbit/s';
+	if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(1) + ' Mbit/s';
+	if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(0) + ' kbit/s';
+	return Math.round(n) + ' bit/s';
+}
+
 return baseclass.extend({
+	rateText: rateText,
+	latestOutageNote: latestOutageNote,
 	availabilityTableRows: availabilityTableRows,
 	diagnosticGroups: diagnosticGroups,
 	groupArpCycles: groupArpCycles,
