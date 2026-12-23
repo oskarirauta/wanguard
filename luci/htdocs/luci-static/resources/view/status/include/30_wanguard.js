@@ -159,7 +159,6 @@ return baseclass.extend({
 		var outages = status.diagnostic_outages || {};
 		var coverage = status.coverage || {};
 
-		var period = outages.scope === 'current_daemon_session' ? _('Current daemon session') : _('All available history');
 		var load = status.traffic_load;
 		var availability = coverage.connectivity_availability_percent != null ? formatPercent(coverage.connectivity_availability_percent) : _('Unknown');
 		var uptimeValue = uptime ? coarseDuration(uptime.seconds) : _('—');
@@ -175,17 +174,36 @@ return baseclass.extend({
 					diagnosisBadge(status)
 				]),
 				E('div', { 'class': 'wanguard-hero-kpis' }, [
-					wanguardUI.kpi(_('Availability'), availability, period),
+					wanguardUI.kpi(_('Availability'), availability),
 					wanguardUI.kpi(_('Uptime'), uptimeValue, uptimeNote),
-					wanguardUI.kpi(_('Outages'), String(outages.confirmed_outages || 0), period + ' · ' + outageNote),
+					wanguardUI.kpi(_('Outages'), String(outages.confirmed_outages || 0), outageNote),
 					E('div', { 'class': 'wanguard-kpi' }, [
 						E('div', { 'class': 'wanguard-kpi-title' }, _('ARP keepalive')),
 						E('div', {}, arpPill(status) || _('Not reported'))
 					])
 				]),
-				wanguardUI.latestOutageNote(outages, 0, Infinity, formatDuration),
-				load && load.download && load.upload ? E('p', {}, _('WAN load (%d s) · Download %s · Upload %s').format(
-					load.window_seconds, wanguardUI.rateText(load.download.bps), wanguardUI.rateText(load.upload.bps))) : null,
+				(function() {
+					var boxes = [];
+					if (load && load.download && load.upload) {
+						boxes.push(wanguardUI.kpi(_('WAN load'),
+							wanguardUI.statusCapsule(wanguardUI.wanLoadLabel(load), wanguardUI.wanLoadTone(load.level))));
+						['download', 'upload'].forEach(function(key) {
+							var sample = load[key];
+							var title = key === 'download' ? _('Download') : _('Upload');
+							boxes.push(wanguardUI.kpi(title, wanguardUI.rateText(sample.bps),
+								sample.observed_peak_bps ? _('Observed peak: %s').format(wanguardUI.rateText(sample.observed_peak_bps)) : _('Peak not learned yet')));
+						});
+					}
+					var latest = wanguardUI.latestOutageRecord ? wanguardUI.latestOutageRecord(outages, 0, Infinity) : null;
+					if (latest) {
+						var latestValue = latest.active && outages.active_duration_seconds != null ? formatDuration(outages.active_duration_seconds) :
+							latest.incident.observed_duration_seconds != null ? formatDuration(latest.incident.observed_duration_seconds) : _('Recorded');
+						var latestNote = _('Started %s').format(new Date(latest.start).toLocaleString()) +
+							(latest.active ? ' · ' + _('Ongoing') : (!latest.incident.recovered ? ' · ' + _('Recovery not observed') : ''));
+						boxes.push(wanguardUI.kpi(_('Latest outage'), latestValue, latestNote));
+					}
+					return boxes.length ? E('div', { 'class': 'wanguard-hero-kpis' }, boxes) : null;
+				})(),
 				outages.active_outage ? E('p', { 'class': 'alert-message' }, _('Active outage: %s so far').format(formatDuration(outages.active_duration_seconds))) : null
 			])
 		]);
