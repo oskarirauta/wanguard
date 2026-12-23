@@ -579,6 +579,8 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 	if (selected.window_fully_available === false && selectedWindow !== 'all') {
 		periodNoteLines.push(selectedWindow === 'session' ? _('Only %s of the current session is available.').format(coarseDurationText(selected.actual_tracking_seconds || 0)) : _('Only %s of the selected %s period is available.').format(coarseDurationText(selected.actual_tracking_seconds || 0), windowPeriodName(selectedWindow)));
 	}
+	var outageText = wanguardUI.latestOutageText ? wanguardUI.latestOutageText(outages, selectedStartMs, snapshotMs, durationText) : null;
+	if (outageText) periodNoteLines.push(outageText);
 	var periodNote = E('p', { 'class': 'cbi-value-description wanguard-period-note' }, periodNoteLines.map(function(line) { return E('span', { 'class': 'wanguard-period-note-line' }, line); }));
 	var sessionStartedMs = Number(status.monitoring_session && status.monitoring_session.started_at_ms || 0);
 	var historyStartedMs = Number(selected.available_history_since_ms || coverage.history_start_at_ms || 0);
@@ -599,13 +601,26 @@ function statusPanel(status, eventHistory, pauseControls, bounceControls) {
 			wanguardUI.stateBadge(connectionText, status.paused || !status.monitor_enabled ? 'unknown' : status.connectivity_lost ? 'offline' : state)]),
 		E('div', { 'class': 'wanguard-status-meta' }, [
 			E('div', {}, [E('span', { 'class': 'wanguard-meta-label' }, _('Monitoring')), wanguardUI.monitorCapsule(status.paused ? _('Paused') : status.monitor_enabled ? _('Running') : _('Disabled'), status.paused ? 'paused' : status.monitor_enabled ? 'running' : 'disabled')]),
-			E('div', {}, [E('span', { 'class': 'wanguard-meta-label' }, _('Latest check')), E('strong', {}, fresh ? currentTime : _('Stale · %s').format(currentTime))])
+			E('div', {}, [E('span', { 'class': 'wanguard-meta-label' }, _('Latest check')), E('strong', {}, fresh ? currentTime : _('Stale · %s').format(currentTime))]),
+			E('div', {}, [E('label', { 'class': 'wanguard-meta-label', 'for': 'wanguard-summary-period' }, _('Summary period')), (function() { var select = E('select', { 'id': 'wanguard-summary-period', 'change': function(ev) {
+				selectedWindow = ev.target.value;
+				if (ev.target.blur) ev.target.blur();
+				if (refreshWanguardView) refreshWanguardView(true);
+				pendingSave = pendingSave.then(function() {
+					return setPreference('wanguard_ui', 'overview', { summary_period: selectedWindow });
+				}).then(function() {
+					return commitPreference('wanguard_ui');
+				}).catch(function() {
+					ui.addNotification(null, E('p', {}, _('Could not save the summary period.')));
+				});
+			} }, periods.map(function(key) {
+				return E('option', { 'value': key }, windowLabel(key));
+			})); select.value = selectedWindow; return select; })()])
 		]),
 		resumeNow,
 		E('div', { 'class': 'wanguard-period-context' }, periodContext),
 		metrics,
 		periodNote,
-		wanguardUI.latestOutageNote(outages, selectedStartMs, snapshotMs, durationText),
 		selected.active_outage ? E('p', { 'class': 'alert-message' }, _('Active outage: %s so far').format(durationText(outages.active_duration_seconds))) : null,
 		E('div', { 'class': 'wanguard-arp-overview' }, [E('div', { 'class': 'wanguard-section-heading' }, [E('h4', {}, _('ARP keepalive')), wanguardUI.stateBadge(arp.active ? _('Active') : stateLabel(arp.state || 'inactive'), arp.active ? 'active' : arp.state || 'inactive')]),
 		E('div', {}, [_('Mode: '), modeLabel(arp.configured_mode || arp.mode), ' · ', _('Requests per cycle: %d').format(Number(arp.requests_per_cycle || 1))]),
@@ -1169,31 +1184,18 @@ return view.extend({
 		}
 
 		renderArp(data[1],data[3],data[2].events||[]);
-		var selector = E('select', { id: 'wanguard-summary-period', change: function(ev) {
-			var period = ev.target.value;
-			selectedWindow = period;
-			refreshWanguardView();
-			pendingSave = pendingSave.then(function() {
-				return setPreference('wanguard_ui', 'overview', { summary_period: period });
-			}).then(function() {
-				return commitPreference('wanguard_ui');
-			}).catch(function() {
-				ui.addNotification(null, E('p', {}, _('Could not save the summary period.')));
-			});
-		}}, periods.map(function(period) { return E('option', { value: period }, windowLabel(period)); }));
-		selector.value = selectedWindow;
-		var periodControl = E('div', { 'class': 'cbi-section' }, [
-			E('label', { 'for': 'wanguard-summary-period' }, _('Summary period')), ' ', selector
-		]);
-		var statusTab=E('div',{'data-tab':'status','data-tab-title':_('Status'),'data-tab-active':'true'},[periodControl,current]);
+		var statusTab=E('div',{'data-tab':'status','data-tab-title':_('Status'),'data-tab-active':'true'},current);
 		var historyTab=E('div',{'data-tab':'history','data-tab-title':_('Events')},history);
 		var arpTab=E('div',{'data-tab':'arp','data-tab-title':_('ARP log')},arpPanel);
 		var settingsTab=E('div',{'class':'wanguard-ui','data-tab':'settings','data-tab-title':_('Settings')});
-		refreshWanguardView = function(){return Promise.all([safeCall(callStatus,null),safeCall(callHistory,{events:[]}),safeCall(callArpLog,{records:[]})]).then(function(v){
+		refreshWanguardView = function(force){return Promise.all([safeCall(callStatus,null),safeCall(callHistory,{events:[]}),safeCall(callArpLog,{records:[]})]).then(function(v){
+			if (!force) {
+				var openSelector = document.getElementById('wanguard-summary-period');
+				if (openSelector && document.activeElement === openSelector) return;
+			}
 			var scrollTop=window.scrollY, statusOpen=captureOpenDetails(current), eventOpen=captureOpenDetails(eventList), arpOpen=captureOpenDetails(arpPanel);
 			var oldStatus=current, nextStatus=statusPanel(v[0],v[1].events||[],pauseControls,bounceControls);
 			statusTab.replaceChild(nextStatus,oldStatus);current=nextStatus;
-			if (selector.value !== selectedWindow) selector.value = selectedWindow;
 			updatePauseControls(v[0]);updateBounceControls(v[0]);renderEvents(v[1].events||[],!!v[0]);renderArp(v[0],v[2],v[1].events||[]);
 			window.requestAnimationFrame(function(){restoreOpenDetails(nextStatus,statusOpen);restoreOpenDetails(eventList,eventOpen);restoreOpenDetails(arpPanel,arpOpen);window.scrollTo(window.scrollX,scrollTop);});
 		});};
